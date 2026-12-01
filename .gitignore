@@ -1,8 +1,11 @@
 venv/
 __pycache__/
+*.py[cod]
 *.pyc
 .env
+media/ai_certificates/
 *.log
 envPhone/*
 docker-compose.yml
-app/public_key.pem
+app/public_key.pemdb_dump_prod.json
+db_dump.json

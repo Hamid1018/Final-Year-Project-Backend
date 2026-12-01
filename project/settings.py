@@ -44,6 +44,7 @@ INSTALLED_APPS = [
 
     # project apps
     "app.apps.AppConfig",
+    "ai.apps.AiConfig",
 ]
 
 AUTH_USER_MODEL = "app.User"
@@ -136,11 +137,7 @@ CONTENT_SECURITY_POLICY = {
 
 CACHES = {
     "default": {
-        "BACKEND": "django_redis.cache.RedisCache",
-        "LOCATION": "redis://127.0.0.1:6379/1",
-        "OPTIONS": {
-            "CLIENT_CLASS": "django_redis.client.DefaultClient"
-        }
+        "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
     }
 }
 
