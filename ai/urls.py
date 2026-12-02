@@ -8,13 +8,19 @@ from ai.views import (
     CAPAFiveWhysGenerateView,
     CAPAFiveWhysWorkflowView,
     CAPASuggestionsView,
+    CertificateDetailView,
+    CertificateOCRApproveView,
     CertificateOCRExtractView,
+    CertificateOCRReviewView,
     CertificateUploadView,
 )
 
 urlpatterns = [
     path("ocr/certificates/", CertificateUploadView.as_view(), name="ai-ocr-certificates"),
+    path("ocr/certificates/<uuid:document_id>/", CertificateDetailView.as_view(), name="ai-ocr-detail"),
     path("ocr/certificates/<uuid:document_id>/extract/", CertificateOCRExtractView.as_view(), name="ai-ocr-extract"),
+    path("ocr/certificates/<uuid:document_id>/review/", CertificateOCRReviewView.as_view(), name="ai-ocr-review"),
+    path("ocr/certificates/<uuid:document_id>/approve/", CertificateOCRApproveView.as_view(), name="ai-ocr-approve"),
     path("capa/classify/", CAPAClassifyView.as_view(), name="ai-capa-classify"),
     path("capa/drafts/<uuid:analysis_id>/", CAPADraftDetailView.as_view(), name="ai-capa-draft-detail"),
     path("capa/drafts/<uuid:analysis_id>/five-whys/workflow/", CAPAFiveWhysWorkflowView.as_view(), name="ai-capa-5whys-workflow"),

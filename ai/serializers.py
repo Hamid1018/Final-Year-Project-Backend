@@ -7,6 +7,9 @@ MAX_FILE_SIZE = 15 * 1024 * 1024  # 15 MB
 
 
 class OCRExtractionDraftSerializer(serializers.ModelSerializer):
+    reviewed_by_email = serializers.SerializerMethodField()
+    approved_by_email = serializers.SerializerMethodField()
+
     class Meta:
         model = OCRExtractionDraft
         fields = [
@@ -17,10 +20,26 @@ class OCRExtractionDraftSerializer(serializers.ModelSerializer):
             "low_confidence_flags",
             "validation_warnings",
             "overall_confidence",
+            "edited_fields",
+            "reviewer_notes",
+            "reviewed_by",
+            "reviewed_by_email",
+            "reviewed_at",
+            "approved_by",
+            "approved_by_email",
+            "approved_at",
+            "committed_lims_payload",
             "raw_ocr_blocks",
             "full_extracted_text",
             "created_at",
+            "updated_at",
         ]
+
+    def get_reviewed_by_email(self, obj):
+        return obj.reviewed_by.email if obj.reviewed_by else None
+
+    def get_approved_by_email(self, obj):
+        return obj.approved_by.email if obj.approved_by else None
 
 
 class CertificateDocumentSerializer(serializers.ModelSerializer):
@@ -42,6 +61,7 @@ class CertificateDocumentSerializer(serializers.ModelSerializer):
             "instrument",
             "inspection",
             "created_at",
+            "updated_at",
             "ocr_draft",
         ]
         read_only_fields = [
@@ -53,6 +73,7 @@ class CertificateDocumentSerializer(serializers.ModelSerializer):
             "sha256_checksum",
             "status",
             "created_at",
+            "updated_at",
             "ocr_draft",
         ]
 
