@@ -92,11 +92,16 @@ class OCRExtractionDraft(models.Model):
     class Meta:
         db_table = "ai_ocrextractiondraft"
         
-        
 class CAPAAnalysisDraft(models.Model):
     STATUS_CHOICES = [
         ("draft", "AI-Generated Draft"),
         ("approved", "Approved by Quality Manager"),
+    ]
+    FIVE_WHYS_STATE_CHOICES = [
+        ("pending", "Pending Workflow Initialization"),
+        ("ready", "Context Validated - Ready for Generation"),
+        ("draft_generated", "5-Whys AI Draft Generated"),
+        ("reviewed", "Reviewed & Edited by User"),
     ]
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
@@ -119,9 +124,20 @@ class CAPAAnalysisDraft(models.Model):
     classification_confidence = models.FloatField(default=0.0)
     classification_explanation = models.TextField(blank=True, default="")
 
-    # Editable overrides & approval tracking
+    # A4-02: 5-Whys Workflow & Structured Causal Chain
+    five_whys_workflow_state = models.CharField(
+        max_length=30, choices=FIVE_WHYS_STATE_CHOICES, default="pending"
+    )
+    five_whys_chain = models.JSONField(default=list)
+
+    # A4-03: 6M Fishbone Root-Cause Categorization & Advisory Suggestions
+    fishbone_6m = models.JSONField(default=dict)
+    fishbone_suggestions = models.JSONField(default=dict)
+
+    # Editable overrides & Quality Manager approval audit trail
     final_category = models.CharField(max_length=100, blank=True, default="")
     final_severity = models.CharField(max_length=30, blank=True, default="")
+    reviewer_notes = models.TextField(blank=True, default="")
     is_ai_generated = models.BooleanField(default=True)
     approval_status = models.CharField(
         max_length=20, choices=STATUS_CHOICES, default="draft"
@@ -133,6 +149,14 @@ class CAPAAnalysisDraft(models.Model):
         blank=True,
         related_name="created_capa_drafts",
     )
+    approved_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="approved_capa_drafts",
+    )
+    approved_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

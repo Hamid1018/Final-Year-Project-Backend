@@ -1,18 +1,25 @@
 import os
 from django.shortcuts import get_object_or_404
 from rest_framework import status
-from rest_framework.parsers import FormParser, MultiPartParser,JSONParser
-from ai.models import CAPAAnalysisDraft, CertificateDocument, OCRExtractionDraft
-from ai.serializers import CAPAAnalysisDraftSerializer, CertificateDocumentSerializer
-from ai.services.nc_classifier import classify_nonconformity
-from app.models import Investigation
+from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
+
+from ai.models import CAPAAnalysisDraft, CertificateDocument, OCRExtractionDraft
+from ai.serializers import CAPAAnalysisDraftSerializer, CertificateDocumentSerializer
+from ai.services.capa_suggestions import (
+    apply_fishbone_review,
+    approve_capa_draft,
+    generate_advisory_suggestions,
+)
 from ai.services.field_parser import extract_structured_fields
-from ai.models import CertificateDocument, OCRExtractionDraft
-from ai.serializers import CertificateDocumentSerializer
+from ai.services.fishbone_analyzer import generate_fishbone_6m
+from ai.services.five_whys_generator import generate_five_whys_draft
+from ai.services.five_whys_workflow import initialize_five_whys_workflow
+from ai.services.nc_classifier import classify_nonconformity
 from ai.services.ocr_engine import detect_and_recognize_text
+from app.models import Investigation
 from app.permissions import HasModulePermission
 
 
@@ -47,35 +54,24 @@ class CertificateUploadView(APIView):
             uploaded_by=request.user,
             status="processing",
         )
-        
-        parsed = extract_structured_fields(
-        ocr_result["raw_ocr_blocks"],
-        ocr_result["full_extracted_text"],
-        document_type=doc.document_type,
-        )
-        OCRExtractionDraft.objects.update_or_create(
-        document=doc,
-        defaults={
-        "engine_used": ocr_result["engine_used"],
-        "raw_ocr_blocks": ocr_result["raw_ocr_blocks"],
-        "full_extracted_text": ocr_result["full_extracted_text"],
-        "extracted_fields": parsed["extracted_fields"],
-        "field_confidences": parsed["field_confidences"],
-        "low_confidence_flags": parsed["low_confidence_flags"],
-        "validation_warnings": parsed["validation_warnings"],
-        "overall_confidence": ocr_result["overall_confidence"],
-    },
-)    
-    
 
         try:
             ocr_result = detect_and_recognize_text(doc.file.path, doc.file_extension)
+            parsed = extract_structured_fields(
+                ocr_result["raw_ocr_blocks"],
+                ocr_result["full_extracted_text"],
+                document_type=doc.document_type,
+            )
             OCRExtractionDraft.objects.update_or_create(
                 document=doc,
                 defaults={
                     "engine_used": ocr_result["engine_used"],
                     "raw_ocr_blocks": ocr_result["raw_ocr_blocks"],
                     "full_extracted_text": ocr_result["full_extracted_text"],
+                    "extracted_fields": parsed["extracted_fields"],
+                    "field_confidences": parsed["field_confidences"],
+                    "low_confidence_flags": parsed["low_confidence_flags"],
+                    "validation_warnings": parsed["validation_warnings"],
                     "overall_confidence": ocr_result["overall_confidence"],
                 },
             )
@@ -104,42 +100,29 @@ class CertificateOCRExtractView(APIView):
     def post(self, request, document_id):
         doc = get_object_or_404(CertificateDocument, id=document_id, is_deleted=False)
         ocr_result = detect_and_recognize_text(doc.file.path, doc.file_extension)
-        
         parsed = extract_structured_fields(
-        ocr_result["raw_ocr_blocks"],
-        ocr_result["full_extracted_text"],
-        document_type=doc.document_type,
-         )
-        OCRExtractionDraft.objects.update_or_create(
-        document=doc,
-        defaults={
-        "engine_used": ocr_result["engine_used"],
-        "raw_ocr_blocks": ocr_result["raw_ocr_blocks"],
-        "full_extracted_text": ocr_result["full_extracted_text"],
-        "extracted_fields": parsed["extracted_fields"],
-        "field_confidences": parsed["field_confidences"],
-        "low_confidence_flags": parsed["low_confidence_flags"],
-        "validation_warnings": parsed["validation_warnings"],
-        "overall_confidence": ocr_result["overall_confidence"],
-        },
+            ocr_result["raw_ocr_blocks"],
+            ocr_result["full_extracted_text"],
+            document_type=doc.document_type,
         )
-        
         OCRExtractionDraft.objects.update_or_create(
             document=doc,
             defaults={
                 "engine_used": ocr_result["engine_used"],
                 "raw_ocr_blocks": ocr_result["raw_ocr_blocks"],
                 "full_extracted_text": ocr_result["full_extracted_text"],
+                "extracted_fields": parsed["extracted_fields"],
+                "field_confidences": parsed["field_confidences"],
+                "low_confidence_flags": parsed["low_confidence_flags"],
+                "validation_warnings": parsed["validation_warnings"],
                 "overall_confidence": ocr_result["overall_confidence"],
             },
         )
         doc.status = "ready_for_review"
         doc.save(update_fields=["status", "updated_at"])
         return Response(CertificateDocumentSerializer(doc, context={"request": request}).data)
-    
-    
-    
-    
+
+
 class CAPAClassifyView(APIView):
     permission_classes = [IsAuthenticated, HasModulePermission]
     parser_classes = [JSONParser]
@@ -185,3 +168,173 @@ class CAPAClassifyView(APIView):
         payload = CAPAAnalysisDraftSerializer(draft).data
         payload["top_reference_cases"] = prediction["top_reference_cases"]
         return Response(payload, status=status.HTTP_201_CREATED)
+
+
+class CAPADraftDetailView(APIView):
+    permission_classes = [IsAuthenticated, HasModulePermission]
+    required_permission_module = "ai_capaanalysisdraft"
+    required_permission_action = "view"
+
+    def get(self, request, analysis_id):
+        draft = get_object_or_404(CAPAAnalysisDraft, id=analysis_id)
+        return Response(CAPAAnalysisDraftSerializer(draft).data, status=status.HTTP_200_OK)
+
+
+class CAPAFiveWhysWorkflowView(APIView):
+    permission_classes = [IsAuthenticated, HasModulePermission]
+    required_permission_module = "ai_capaanalysisdraft"
+    required_permission_action = "view"
+
+    def get(self, request, analysis_id):
+        draft = get_object_or_404(CAPAAnalysisDraft, id=analysis_id)
+        workflow_payload = initialize_five_whys_workflow(draft)
+        return Response(workflow_payload, status=status.HTTP_200_OK)
+
+
+class CAPAFiveWhysGenerateView(APIView):
+    permission_classes = [IsAuthenticated, HasModulePermission]
+    parser_classes = [JSONParser]
+    required_permission_module = "ai_capaanalysisdraft"
+    required_permission_action = "update"
+
+    def post(self, request, analysis_id):
+        draft = get_object_or_404(CAPAAnalysisDraft, id=analysis_id)
+        result = generate_five_whys_draft(draft)
+        return Response(result, status=status.HTTP_200_OK)
+
+    def patch(self, request, analysis_id):
+        draft = get_object_or_404(CAPAAnalysisDraft, id=analysis_id)
+        updated_steps = request.data.get("five_whys_chain")
+        if not isinstance(updated_steps, list) or len(updated_steps) != 5:
+            return Response(
+                {"detail": "Provide 'five_whys_chain' as a list of exactly 5 step objects."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        existing_by_step = {
+            item.get("step"): item.get("cause", "") for item in (draft.five_whys_chain or [])
+        }
+        normalized_chain = []
+        for idx, item in enumerate(updated_steps, start=1):
+            new_cause = (item.get("cause") or "").strip()
+            was_edited = new_cause != existing_by_step.get(idx, "")
+            normalized_chain.append({
+                "step": idx,
+                "why_question": item.get("why_question") or f"Why #{idx}",
+                "cause": new_cause,
+                "is_ai_generated": item.get("is_ai_generated", True),
+                "is_edited_by_user": bool(item.get("is_edited_by_user") or was_edited),
+            })
+
+        draft.five_whys_chain = normalized_chain
+        draft.five_whys_workflow_state = "reviewed"
+        draft.save(update_fields=["five_whys_chain", "five_whys_workflow_state", "updated_at"])
+
+        return Response(
+            {
+                "analysis_id": str(draft.id),
+                "workflow_state": draft.five_whys_workflow_state,
+                "root_cause_summary": normalized_chain[-1]["cause"],
+                "five_whys_chain": normalized_chain,
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
+class CAPAFishboneGenerateView(APIView):
+    permission_classes = [IsAuthenticated, HasModulePermission]
+    parser_classes = [JSONParser]
+    required_permission_module = "ai_capaanalysisdraft"
+    required_permission_action = "update"
+
+    def post(self, request, analysis_id):
+        draft = get_object_or_404(CAPAAnalysisDraft, id=analysis_id)
+        result = generate_fishbone_6m(draft)
+        return Response(result, status=status.HTTP_200_OK)
+
+
+class CAPAFishboneReviewView(APIView):
+    permission_classes = [IsAuthenticated, HasModulePermission]
+    parser_classes = [JSONParser]
+    required_permission_module = "ai_capaanalysisdraft"
+    required_permission_action = "update"
+
+    def patch(self, request, analysis_id):
+        draft = get_object_or_404(CAPAAnalysisDraft, id=analysis_id)
+        try:
+            updated_draft = apply_fishbone_review(draft, request.data)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(CAPAAnalysisDraftSerializer(updated_draft).data, status=status.HTTP_200_OK)
+
+
+class CAPASuggestionsView(APIView):
+    permission_classes = [IsAuthenticated, HasModulePermission]
+    parser_classes = [JSONParser]
+    required_permission_module = "ai_capaanalysisdraft"
+    required_permission_action = "update"
+
+    def post(self, request, analysis_id):
+        draft = get_object_or_404(CAPAAnalysisDraft, id=analysis_id)
+        suggestions = generate_advisory_suggestions(draft)
+        return Response(
+            {
+                "analysis_id": str(draft.id),
+                "approval_status": draft.approval_status,
+                "fishbone_suggestions": suggestions,
+            },
+            status=status.HTTP_200_OK,
+        )
+
+    def patch(self, request, analysis_id):
+        draft = get_object_or_404(CAPAAnalysisDraft, id=analysis_id)
+        if draft.approval_status == "approved":
+            return Response(
+                {"detail": "Cannot modify suggestions on an already approved CAPA draft."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        suggestions = draft.fishbone_suggestions or generate_advisory_suggestions(draft)
+        incoming_plan = request.data.get("capa_action_plan")
+        if isinstance(incoming_plan, dict):
+            plan = suggestions.get("capa_action_plan", {})
+            for key in ("immediate_correction", "corrective_action", "preventive_action", "effectiveness_check"):
+                if key in incoming_plan and incoming_plan[key] is not None:
+                    plan[key] = str(incoming_plan[key]).strip()
+            plan["is_edited_by_user"] = True
+            suggestions["capa_action_plan"] = plan
+
+        if "recommended_owner_role" in request.data and request.data["recommended_owner_role"]:
+            suggestions["recommended_owner_role"] = str(request.data["recommended_owner_role"]).strip()
+
+        draft.fishbone_suggestions = suggestions
+        draft.save(update_fields=["fishbone_suggestions", "updated_at"])
+        return Response(
+            {
+                "analysis_id": str(draft.id),
+                "approval_status": draft.approval_status,
+                "fishbone_suggestions": draft.fishbone_suggestions,
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
+class CAPADraftApproveView(APIView):
+    permission_classes = [IsAuthenticated, HasModulePermission]
+    parser_classes = [JSONParser]
+    required_permission_module = "ai_capaanalysisdraft"
+    required_permission_action = "update"
+
+    def post(self, request, analysis_id):
+        draft = get_object_or_404(CAPAAnalysisDraft, id=analysis_id)
+        reviewer_notes = request.data.get("reviewer_notes", "")
+        try:
+            approved_draft = approve_capa_draft(
+                draft=draft,
+                user=request.user,
+                reviewer_notes=reviewer_notes,
+            )
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+        return Response(CAPAAnalysisDraftSerializer(approved_draft).data, status=status.HTTP_200_OK)

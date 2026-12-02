@@ -1,13 +1,11 @@
 import os
-from ai.models import CAPAAnalysisDraft, CertificateDocument, OCRExtractionDraft
 from rest_framework import serializers
-from ai.models import CertificateDocument, OCRExtractionDraft
+from ai.models import CAPAAnalysisDraft, CertificateDocument, OCRExtractionDraft
 
 ALLOWED_EXTENSIONS = {".pdf", ".png", ".jpg", ".jpeg", ".tiff"}
 MAX_FILE_SIZE = 15 * 1024 * 1024  # 15 MB
 
 
-    
 class OCRExtractionDraftSerializer(serializers.ModelSerializer):
     class Meta:
         model = OCRExtractionDraft
@@ -23,7 +21,6 @@ class OCRExtractionDraftSerializer(serializers.ModelSerializer):
             "full_extracted_text",
             "created_at",
         ]
-
 
 
 class CertificateDocumentSerializer(serializers.ModelSerializer):
@@ -74,11 +71,11 @@ class CertificateDocumentSerializer(serializers.ModelSerializer):
         if uploaded_file.size > MAX_FILE_SIZE:
             raise serializers.ValidationError("File size must not exceed 15 MB.")
         return uploaded_file
-    
-    
-    
-    
+
+
 class CAPAAnalysisDraftSerializer(serializers.ModelSerializer):
+    approved_by_email = serializers.SerializerMethodField()
+
     class Meta:
         model = CAPAAnalysisDraft
         fields = [
@@ -93,10 +90,18 @@ class CAPAAnalysisDraftSerializer(serializers.ModelSerializer):
             "predicted_severity",
             "classification_confidence",
             "classification_explanation",
+            "five_whys_workflow_state",
+            "five_whys_chain",
+            "fishbone_6m",
+            "fishbone_suggestions",
             "final_category",
             "final_severity",
+            "reviewer_notes",
             "is_ai_generated",
             "approval_status",
+            "approved_by",
+            "approved_by_email",
+            "approved_at",
             "created_at",
         ]
         read_only_fields = [
@@ -108,9 +113,17 @@ class CAPAAnalysisDraftSerializer(serializers.ModelSerializer):
             "predicted_severity",
             "classification_confidence",
             "classification_explanation",
+            "five_whys_workflow_state",
+            "five_whys_chain",
+            "fishbone_6m",
+            "fishbone_suggestions",
             "is_ai_generated",
             "approval_status",
+            "approved_by",
+            "approved_by_email",
+            "approved_at",
             "created_at",
         ]
-    
-    
+
+    def get_approved_by_email(self, obj):
+        return obj.approved_by.email if obj.approved_by else None
