@@ -1,0 +1,24 @@
+name: Mirror Upstream to Separate Branch
+
+on:
+  schedule:
+    - cron: "0 */4 * * *" # Har 4 ghante baad check karega
+  workflow_dispatch: # Manual run ke liye
+
+permissions:
+  contents: write
+
+jobs:
+  mirror-upstream:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout your repo
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Fetch and mirror Dilawaiz main to upstream-dilawaiz branch
+        run: |
+          git remote add upstream https://github.com/dilawaizkhan08/PiLIMS.git
+          git fetch upstream main
+          git push -f origin upstream/main:refs/heads/upstream-dilawaiz
