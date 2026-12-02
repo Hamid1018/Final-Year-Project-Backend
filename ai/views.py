@@ -5,7 +5,11 @@ from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
-
+from django.core.exceptions import ObjectDoesNotExist
+from ai.services.ocr_review import (
+    approve_and_commit_ocr_draft,
+    review_ocr_extraction_draft,
+)
 from ai.models import CAPAAnalysisDraft, CertificateDocument, OCRExtractionDraft
 from ai.serializers import CAPAAnalysisDraftSerializer, CertificateDocumentSerializer
 from ai.services.capa_suggestions import (
@@ -338,3 +342,86 @@ class CAPADraftApproveView(APIView):
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 
         return Response(CAPAAnalysisDraftSerializer(approved_draft).data, status=status.HTTP_200_OK)
+    
+    
+    
+    
+class CertificateDetailView(APIView):
+    permission_classes = [IsAuthenticated, HasModulePermission]
+    required_permission_module = "ai_certificatedocument"
+    required_permission_action = "view"
+
+    def get(self, request, document_id):
+        doc = get_object_or_404(
+            CertificateDocument.objects.select_related("ocr_draft"),
+            id=document_id,
+            is_deleted=False,
+        )
+        return Response(
+            CertificateDocumentSerializer(doc, context={"request": request}).data,
+            status=status.HTTP_200_OK,
+        )
+
+
+class CertificateOCRReviewView(APIView):
+    """S1-12: Human-in-the-loop review and correction of extracted OCR fields."""
+
+    permission_classes = [IsAuthenticated, HasModulePermission]
+    parser_classes = [JSONParser]
+    required_permission_module = "ai_certificatedocument"
+    required_permission_action = "update"
+
+    def patch(self, request, document_id):
+        doc = get_object_or_404(CertificateDocument, id=document_id, is_deleted=False)
+        corrected_fields = request.data.get("extracted_fields")
+        reviewer_notes = request.data.get("reviewer_notes")
+        dismissed_warnings = request.data.get("dismissed_warnings")
+
+        try:
+            updated_doc = review_ocr_extraction_draft(
+                doc=doc,
+                user=request.user,
+                corrected_fields=corrected_fields,
+                reviewer_notes=reviewer_notes,
+                dismissed_warnings=dismissed_warnings,
+            )
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+        return Response(
+            CertificateDocumentSerializer(updated_doc, context={"request": request}).data,
+            status=status.HTTP_200_OK,
+        )
+
+
+class CertificateOCRApproveView(APIView):
+    """S1-13: Approve verified OCR draft and commit data into piLIMS records."""
+
+    permission_classes = [IsAuthenticated, HasModulePermission]
+    parser_classes = [JSONParser]
+    required_permission_module = "ai_certificatedocument"
+    required_permission_action = "update"
+
+    def post(self, request, document_id):
+        doc = get_object_or_404(CertificateDocument, id=document_id, is_deleted=False)
+        try:
+            approved_doc = approve_and_commit_ocr_draft(
+                doc=doc,
+                user=request.user,
+                instrument_id=request.data.get("instrument_id"),
+                inspection_id=request.data.get("inspection_id"),
+                reviewer_notes=request.data.get("reviewer_notes", ""),
+                acknowledge_warnings=bool(request.data.get("acknowledge_warnings", False)),
+            )
+        except ObjectDoesNotExist as exc:
+            return Response(
+                {"detail": f"Linked LIMS record not found: {str(exc)}"},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+        return Response(
+            CertificateDocumentSerializer(approved_doc, context={"request": request}).data,
+            status=status.HTTP_200_OK,
+        )

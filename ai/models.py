@@ -10,56 +10,55 @@ from app.models import (
     Investigation,
 )
 
-class CertificateDocument(BaseModel):
-    DOC_TYPE_CHOICES = [
+class CertificateDocument(models.Model):
+    DOCUMENT_TYPE_CHOICES = [
         ("calibration_certificate", "Calibration Certificate"),
-        ("supplier_certificate_of_analysis", "Supplier Certificate of Analysis (CoA)"),
+        ("supplier_certificate_of_analysis", "Supplier Certificate of Analysis"),
         ("test_request_form", "Test Request Form"),
         ("instrument_printout", "Instrument Printout"),
         ("chain_of_custody", "Chain of Custody"),
-        # Backward-compatible aliases
-        ("calibration_cert", "Calibration Certificate (Legacy)"),
-        ("supplier_coa", "Supplier CoA (Legacy)"),
     ]
     STATUS_CHOICES = [
         ("uploaded", "Uploaded"),
         ("processing", "Processing OCR"),
         ("ready_for_review", "Ready for Review"),
-        ("confirmed", "Confirmed"),
-        ("failed", "Failed"),
+        ("reviewed", "Reviewed & Corrected by Analyst"),
+        ("approved", "Approved & Committed to LIMS"),
+        ("failed", "OCR Failed"),
     ]
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
-    document_type = models.CharField(
-        max_length=50, choices=DOC_TYPE_CHOICES, default="calibration_certificate"
-    )
+    document_type = models.CharField(max_length=50, choices=DOCUMENT_TYPE_CHOICES)
     file = models.FileField(upload_to="ai_certificates/%Y/%m/")
     original_filename = models.CharField(max_length=255)
-    file_extension = models.CharField(max_length=20)
-    file_size_bytes = models.PositiveBigIntegerField(default=0)
-    sha256_checksum = models.CharField(max_length=64, db_index=True)
+    file_extension = models.CharField(max_length=15)
+    file_size_bytes = models.BigIntegerField(default=0)
+    sha256_checksum = models.CharField(max_length=64, blank=True, default="")
     status = models.CharField(max_length=30, choices=STATUS_CHOICES, default="uploaded")
-
     instrument = models.ForeignKey(
-        Instrument,
+        "app.Instrument",
         on_delete=models.SET_NULL,
         null=True,
         blank=True,
-        related_name="certificate_documents",
+        related_name="ai_certificate_documents",
     )
     inspection = models.ForeignKey(
-        IncomingMaterialSampleInspection,
+        "app.IncomingMaterialSampleInspection",
         on_delete=models.SET_NULL,
         null=True,
         blank=True,
-        related_name="certificate_documents",
+        related_name="ai_certificate_documents",
     )
     uploaded_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,
         null=True,
-        related_name="uploaded_certificates",
+        blank=True,
+        related_name="uploaded_certificate_documents",
     )
+    is_deleted = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
         db_table = "ai_certificatedocument"
@@ -76,16 +75,40 @@ class CertificateDocument(BaseModel):
 class OCRExtractionDraft(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     document = models.OneToOneField(
-        CertificateDocument, on_delete=models.CASCADE, related_name="ocr_draft"
+        CertificateDocument,
+        on_delete=models.CASCADE,
+        related_name="ocr_draft",
     )
-    engine_used = models.CharField(max_length=80, default="PaddleOCR-PP-OCRv4")
-    raw_ocr_blocks = models.JSONField(default=list)
-    full_extracted_text = models.TextField(blank=True, default="")
+    engine_used = models.CharField(max_length=60, default="rapidocr-ppocrv4")
     extracted_fields = models.JSONField(default=dict)
     field_confidences = models.JSONField(default=dict)
     low_confidence_flags = models.JSONField(default=list)
     validation_warnings = models.JSONField(default=list)
     overall_confidence = models.FloatField(default=0.0)
+    raw_ocr_blocks = models.JSONField(default=list)
+    full_extracted_text = models.TextField(blank=True, default="")
+
+    # S1-12 & S1-13: Human Review, Field Corrections & Approval Audit Trail
+    edited_fields = models.JSONField(default=list)
+    reviewer_notes = models.TextField(blank=True, default="")
+    reviewed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="reviewed_ocr_drafts",
+    )
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+    approved_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="approved_ocr_drafts",
+    )
+    approved_at = models.DateTimeField(null=True, blank=True)
+    committed_lims_payload = models.JSONField(default=dict)
+
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
