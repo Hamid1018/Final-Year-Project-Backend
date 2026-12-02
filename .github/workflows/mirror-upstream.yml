@@ -19,6 +19,6 @@ jobs:
 
       - name: Fetch and mirror Dilawaiz main to upstream-dilawaiz branch
         run: |
-          git remote add upstream https://github.com/dilawaizkhan08/PiLIMS.git
+          git remote add upstream https://x-access-token:${{ secrets.UPSTREAM_TOKEN }}@github.com/dilawaizkhan08/PiLIMS.git
           git fetch upstream main
           git push -f origin upstream/main:refs/heads/upstream-dilawaiz
