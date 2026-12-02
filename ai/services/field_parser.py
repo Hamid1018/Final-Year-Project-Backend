@@ -23,6 +23,39 @@ DATE_FIELDS = {
     "print_date",
 }
 
+ID_FIELDS = {
+    "certificate_number",
+    "serial_number",
+    "asset_id",
+    "batch_number",
+    "report_number",
+    "sample_id",
+}
+
+INVALID_ID_VALUES = {
+    "CERTIFICATE",
+    "CALIBRATION",
+    "INSTRUMENT",
+    "MODEL",
+    "MAKE",
+    "SERIAL",
+    "ASSET",
+    "EQUIPMENT",
+    "DATE",
+    "NUMBER",
+    "NO",
+    "ID",
+    "STANDARD",
+    "REFERENCE",
+    "CUSTOMER",
+    "STATUS",
+    "PASS",
+    "FAIL",
+    "REPORT",
+    "BATCH",
+    "LOT",
+}
+
 
 def normalize_iso_date(raw_value: str) -> str:
     if not raw_value:
@@ -37,55 +70,69 @@ def normalize_iso_date(raw_value: str) -> str:
 
 
 DOCUMENT_SCHEMAS = {
-   "calibration_certificate": {
-        "certificate_number": [r"(?:Certificate|Cert\.?|Report)\s*(?:No\.?|Number|ID|#)\s*[:\-]?\s*([A-Z0-9][A-Z0-9\-\/]{2,30})"],
-        "instrument_name": [r"Instrument\s*(?:Name|Description)?\s*[:\-]\s*([^\n]+)"],
-        "make_model": [r"(?:Make\s*[\/&]\s*Model|Model|Make)\s*[:\-]\s*([^\n]+)"],
-        "serial_number": [r"Serial\s*(?:No\.?|Number|#)\s*[:\-]?\s*([A-Z0-9][A-Z0-9\-\/]{2,30})"],
-        "asset_id": [r"(?:Asset|Equipment|Tag)\s*(?:ID|No\.?|#)\s*[:\-]?\s*([A-Z0-9][A-Z0-9\-\/]{2,30})"],
-        "calibration_date": [
-            r"(?:Calibration|Calibrated)\s*Date\s*[:\-]?\s*(\d{1,4}[\-\/\.]\w{2,9}[\-\/\.]\d{2,4})",
-            r"Date\s*of\s*(?:Calibration|Issue)\s*[:\-]?\s*(\d{1,4}[\-\/\.]\w{2,9}[\-\/\.]\d{2,4})",
+    "calibration_certificate": {
+        "certificate_number": [
+            r"(?:Cert[il1]f?[il1n]*c[ao]t[eo]|Cert\.?|Report)\s*(?:No\.?|Number|ID|#)\s*[:\-;!|]?\s*([A-Z0-9][A-Z0-9\-\/]{2,30})"
         ],
-        "due_date": [r"(?:Next\s*(?:Calibration\s*)?Due|Due)\s*(?:Date)?\s*[:\-]?\s*(\d{1,4}[\-\/\.]\w{2,9}[\-\/\.]\d{2,4})"],
-        "reference_standard": [r"Reference\s*Standard\s*[:\-]\s*([^\n]+)"],
+        "instrument_name": [
+            r"Instrum[eo]nt\s*(?:Name|Description)?\s*[:\-;!|]\s*([^\n]+)"
+        ],
+        "make_model": [
+            r"(?:Mak[eo]\s*[\/&|I1l]\s*Mod[eo]l|Mod[eo]l|Mak[eo])\s*[:\-;!|]\s*([^\n]+)"
+        ],
+        "serial_number": [
+            r"Ser[il1a]*l\s*(?:No\.?|Number|#)\s*[:\-;!|]?\s*([A-Z0-9][A-Z0-9\-\/]{2,30})"
+        ],
+        "asset_id": [
+            r"(?:Lab\s*)?(?:Ass[eo]t|Equ[il1]pm[eo]nt|Tag)\s*(?:ID|No\.?|#)\s*[:\-;!|]?\s*([A-Z0-9][A-Z0-9\-\/]{2,30})"
+        ],
+        "calibration_date": [
+            r"(?:Cal[il1]brat[il1h][oa]n|Calibrated)\s*D[ao]t[eo]\s*[:\-;!|]?\s*(\d{1,4}[\-\/\.]\w{2,9}[\-\/\.]\d{2,4})",
+            r"D[ao]t[eo]\s*[o0]f\s*(?:Cal[il1]brat[il1h][oa]n|Issue)\s*[:\-;!|]?\s*(\d{1,4}[\-\/\.]\w{2,9}[\-\/\.]\d{2,4})",
+        ],
+        "due_date": [
+            r"(?:N[eo]xt\s*(?:Cal[il1]brat[il1h][oa]n\s*)?Due|Due)\s*(?:D[ao]t[eo])?\s*[:\-;!|]?\s*(\d{1,4}[\-\/\.]\w{2,9}[\-\/\.]\d{2,4})"
+        ],
+        "reference_standard": [
+            r"Ref[eo]r[eo]nc[eo]\s*St[ao]nd[ao]rd\s*[:\-;!|]\s*([^\n]+)"
+        ],
     },
     "supplier_certificate_of_analysis": {
-        "product_name": [r"(?:Product|Material|Reagent)\s*(?:Name)?\s*[:\-]\s*([^\n]+)"],
-        "batch_number": [r"(?:Batch|Lot)\s*(?:No\.?|Number|#)?\s*[:\-]?\s*([A-Z0-9][A-Z0-9\-\/]{2,30})"],
-        "manufacturing_date": [r"(?:Manufacturing|Mfg\.?|Production)\s*Date\s*[:\-]?\s*(\d{1,4}[\-\/\.]\w{2,9}[\-\/\.]\d{2,4})"],
-        "expiry_date": [r"(?:Expiry|Expiration|Exp\.?|Valid\s*Until)\s*(?:Date)?\s*[:\-]?\s*(\d{1,4}[\-\/\.]\w{2,9}[\-\/\.]\d{2,4})"],
-        "specification_ref": [r"Specification\s*(?:Ref\.?|Reference|No\.?)?\s*[:\-]\s*([^\n]+)"],
-        "report_number": [r"(?:Report|CoA|Certificate)\s*(?:No\.?|Number|#)\s*[:\-]?\s*([A-Z0-9][A-Z0-9\-\/]{2,30})"],
-        "conclusion": [r"(?:Conclusion|Status|Disposition)\s*[:\-]\s*(COMPLIES|DOES\s*NOT\s*COMPLY|PASS|FAIL|APPROVED|REJECTED)"],
+        "product_name": [r"(?:Product|Material|Reagent)\s*(?:Name)?\s*[:\-;!|]\s*([^\n]+)"],
+        "batch_number": [r"(?:Batch|Lot)\s*(?:No\.?|Number|#)?\s*[:\-;!|]?\s*([A-Z0-9][A-Z0-9\-\/]{2,30})"],
+        "manufacturing_date": [r"(?:Manufacturing|Mfg\.?|Production)\s*Date\s*[:\-;!|]?\s*(\d{1,4}[\-\/\.]\w{2,9}[\-\/\.]\d{2,4})"],
+        "expiry_date": [r"(?:Expiry|Expiration|Exp\.?|Valid\s*Until)\s*(?:Date)?\s*[:\-;!|]?\s*(\d{1,4}[\-\/\.]\w{2,9}[\-\/\.]\d{2,4})"],
+        "specification_ref": [r"Specification\s*(?:Ref\.?|Reference|No\.?)?\s*[:\-;!|]\s*([^\n]+)"],
+        "report_number": [r"(?:Report|CoA|Certificate)\s*(?:No\.?|Number|#)\s*[:\-;!|]?\s*([A-Z0-9][A-Z0-9\-\/]{2,30})"],
+        "conclusion": [r"(?:Conclusion|Status|Disposition)\s*[:\-;!|]\s*(COMPLIES|DOES\s*NOT\s*COMPLY|PASS|FAIL|APPROVED|REJECTED)"],
     },
     "test_request_form": {
-        "customer_name": [r"Customer\s*(?:Name)?\s*[:\-]\s*([^\n]+)"],
-        "contact_person": [r"Contact\s*(?:Person)?\s*[:\-]\s*([^\n]+)"],
-        "sample_matrix": [r"(?:Sample\s*)?Matrix\s*[:\-]\s*([^\n]+)"],
-        "sample_description": [r"Sample\s*Description\s*[:\-]\s*([^\n]+)"],
-        "customer_sample_ref": [r"Customer\s*(?:Sample\s*)?Ref(?:erence)?\s*[:\-]\s*([^\n]+)"],
-        "number_of_samples": [r"(?:Number\s*of\s*Samples|No\.?\s*of\s*Samples|Quantity)\s*[:\-]?\s*(\d+)"],
-        "date_sampled": [r"Date\s*Sampled\s*[:\-]?\s*(\d{1,4}[\-\/\.]\w{2,9}[\-\/\.]\d{2,4})"],
-        "date_received": [r"Date\s*Received\s*[:\-]?\s*(\d{1,4}[\-\/\.]\w{2,9}[\-\/\.]\d{2,4})"],
-        "storage_condition": [r"Storage\s*(?:Condition)?\s*[:\-]\s*([^\n]+)"],
-        "priority": [r"Priority\s*[:\-]\s*(Routine|Urgent|Stat|Rush|Normal)"],
-        "decision_rule": [r"Decision\s*Rule\s*[:\-]\s*([^\n]+)"],
+        "customer_name": [r"Customer\s*(?:Name)?\s*[:\-;!|]\s*([^\n]+)"],
+        "contact_person": [r"Contact\s*(?:Person)?\s*[:\-;!|]\s*([^\n]+)"],
+        "sample_matrix": [r"(?:Sample\s*)?Matrix\s*[:\-;!|]\s*([^\n]+)"],
+        "sample_description": [r"Sample\s*Description\s*[:\-;!|]\s*([^\n]+)"],
+        "customer_sample_ref": [r"Customer\s*(?:Sample\s*)?Ref(?:erence)?\s*[:\-;!|]\s*([^\n]+)"],
+        "number_of_samples": [r"(?:Number\s*of\s*Samples|No\.?\s*of\s*Samples|Quantity)\s*[:\-;!|]?\s*(\d+)"],
+        "date_sampled": [r"Date\s*Sampled\s*[:\-;!|]?\s*(\d{1,4}[\-\/\.]\w{2,9}[\-\/\.]\d{2,4})"],
+        "date_received": [r"Date\s*Received\s*[:\-;!|]?\s*(\d{1,4}[\-\/\.]\w{2,9}[\-\/\.]\d{2,4})"],
+        "storage_condition": [r"Storage\s*(?:Condition)?\s*[:\-;!|]\s*([^\n]+)"],
+        "priority": [r"Priority\s*[:\-;!|]\s*(Routine|Urgent|Stat|Rush|Normal)"],
+        "decision_rule": [r"Decision\s*Rule\s*[:\-;!|]\s*([^\n]+)"],
     },
     "instrument_printout": {
-        "instrument_model": [r"(?:Instrument\s*)?Model\s*[:\-]\s*([^\n]+)"],
-        "serial_number": [r"Serial\s*(?:No\.?|Number|#)\s*[:\-]?\s*([A-Z0-9][A-Z0-9\-\/]{2,30})"],
-        "print_date": [r"(?:Print|Run|Analysis)\s*Date\s*[:\-]?\s*(\d{1,4}[\-\/\.]\w{2,9}[\-\/\.]\d{2,4})"],
-        "operator": [r"(?:Operator|Analyst)\s*[:\-]\s*([^\n]+)"],
-        "sample_id": [r"Sample\s*(?:ID|No\.?|#)\s*[:\-]?\s*([A-Z0-9][A-Z0-9\-\/]{2,30})"],
-        "result_value": [r"(?:Result|Value|Reading|Conc(?:entration)?)\s*[:\-]?\s*([+-]?\d+(?:\.\d+)?\s*[a-zA-Z/%°]*)"],
+        "instrument_model": [r"(?:Instrument\s*)?Model\s*[:\-;!|]\s*([^\n]+)"],
+        "serial_number": [r"Serial\s*(?:No\.?|Number|#)\s*[:\-;!|]?\s*([A-Z0-9][A-Z0-9\-\/]{2,30})"],
+        "print_date": [r"(?:Print|Run|Analysis)\s*Date\s*[:\-;!|]?\s*(\d{1,4}[\-\/\.]\w{2,9}[\-\/\.]\d{2,4})"],
+        "operator": [r"(?:Operator|Analyst)\s*[:\-;!|]\s*([^\n]+)"],
+        "sample_id": [r"Sample\s*(?:ID|No\.?|#)\s*[:\-;!|]?\s*([A-Z0-9][A-Z0-9\-\/]{2,30})"],
+        "result_value": [r"(?:Result|Value|Reading|Conc(?:entration)?)\s*[:\-;!|]?\s*([+-]?\d+(?:\.\d+)?\s*[a-zA-Z/%°]*)"],
     },
     "chain_of_custody": {
-        "project_name": [r"Project\s*(?:Name)?\s*[:\-]\s*([^\n]+)"],
-        "customer_name": [r"(?:Customer|Client)\s*(?:Name)?\s*[:\-]\s*([^\n]+)"],
-        "sampler_name": [r"(?:Sampler|Sampled\s*By)\s*(?:Name)?\s*[:\-]\s*([^\n]+)"],
-        "gps_coordinates": [r"(?:GPS|Coordinates)\s*[:\-]\s*([0-9\.\-\s,°NSEW]+)"],
-        "receipt_temperature": [r"(?:Receipt\s*)?Temp(?:erature)?\s*[:\-]?\s*([+-]?\d+(?:\.\d+)?\s*°?[CF])"],
+        "project_name": [r"Project\s*(?:Name)?\s*[:\-;!|]\s*([^\n]+)"],
+        "customer_name": [r"(?:Customer|Client)\s*(?:Name)?\s*[:\-;!|]\s*([^\n]+)"],
+        "sampler_name": [r"(?:Sampler|Sampled\s*By)\s*(?:Name)?\s*[:\-;!|]\s*([^\n]+)"],
+        "gps_coordinates": [r"(?:GPS|Coordinates)\s*[:\-;!|]\s*([0-9\.\-\s,°NSEW]+)"],
+        "receipt_temperature": [r"(?:Receipt\s*)?Temp(?:erature)?\s*[:\-;!|]?\s*([+-]?\d+(?:\.\d+)?\s*°?[CF])"],
     },
 }
 
@@ -93,6 +140,45 @@ DOC_TYPE_ALIASES = {
     "calibration_cert": "calibration_certificate",
     "supplier_coa": "supplier_certificate_of_analysis",
 }
+
+
+def _is_standalone_label(line: str) -> bool:
+    stripped = line.strip()
+    return bool(stripped) and stripped[-1] in {":", "!", ";"} and len(stripped) <= 40
+
+
+def _build_search_corpora(lines: list[str], full_text: str) -> list[str]:
+    if not lines:
+        return [full_text]
+
+    same_line_corpus = "\n".join(lines)
+    forward_pairs = [f"{lines[i]} {lines[i + 1]}" for i in range(len(lines) - 1)]
+    reverse_pairs = [f"{lines[i + 1]} {lines[i]}" for i in range(len(lines) - 1)]
+
+    forward_hits = sum(
+        1
+        for i in range(len(lines) - 1)
+        if _is_standalone_label(lines[i]) and not _is_standalone_label(lines[i + 1])
+    )
+    reverse_hits = sum(
+        1
+        for i in range(len(lines) - 1)
+        if not _is_standalone_label(lines[i]) and _is_standalone_label(lines[i + 1])
+    )
+
+    if reverse_hits > forward_hits:
+        return [same_line_corpus, "\n".join(reverse_pairs), "\n".join(forward_pairs)]
+    return [same_line_corpus, "\n".join(forward_pairs), "\n".join(reverse_pairs)]
+
+
+def _is_valid_candidate(field_name: str, candidate: str) -> bool:
+    if not candidate:
+        return False
+    if candidate.endswith((":", "!", ";")):
+        return False
+    if field_name in ID_FIELDS and candidate.upper() in INVALID_ID_VALUES:
+        return False
+    return True
 
 
 def extract_structured_fields(
@@ -104,8 +190,7 @@ def extract_structured_fields(
     schema = DOCUMENT_SCHEMAS.get(canonical_type, DOCUMENT_SCHEMAS["calibration_certificate"])
 
     lines = [b.get("text", "").strip() for b in raw_ocr_blocks if b.get("text", "").strip()]
-    paired_lines = [f"{lines[i]} {lines[i + 1]}" for i in range(len(lines) - 1)]
-    searchable_corpus = "\n".join(lines + paired_lines) if lines else full_text
+    corpora = _build_search_corpora(lines, full_text)
 
     extracted_fields = {}
     field_confidences = {}
@@ -114,10 +199,16 @@ def extract_structured_fields(
 
     for field_name, patterns in schema.items():
         matched_val = ""
-        for pattern in patterns:
-            match = re.search(pattern, searchable_corpus, re.IGNORECASE)
-            if match:
-                matched_val = match.group(1).strip()
+        for corpus in corpora:
+            for pattern in patterns:
+                for match in re.finditer(pattern, corpus, re.IGNORECASE):
+                    candidate = match.group(1).strip()
+                    if _is_valid_candidate(field_name, candidate):
+                        matched_val = candidate
+                        break
+                if matched_val:
+                    break
+            if matched_val:
                 break
 
         if matched_val:
@@ -149,7 +240,7 @@ def extract_structured_fields(
                 "reason": "Field not detected in OCR text; requires manual entry",
             })
 
-    # Built-in domain validation rules from README.md
+    # Built-in domain validation rules
     upper_text = full_text.upper()
     if canonical_type == "calibration_certificate" and re.search(r"\bFAIL\b", upper_text):
         validation_warnings.append({
