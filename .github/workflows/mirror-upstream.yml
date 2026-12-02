@@ -1,4 +1,4 @@
-name: Mirror Upstream to Separate Branch
+name: Mirror Hamid Upstream to Separate Branch
 
 on:
   schedule:
@@ -9,7 +9,7 @@ permissions:
   contents: write
 
 jobs:
-  mirror-upstream:
+  mirror-hamid:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout your repo
@@ -17,8 +17,8 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Fetch and mirror Dilawaiz main to upstream-dilawaiz branch
+      - name: Fetch and mirror Hamid main to upstream-hamid branch
         run: |
-          git remote add upstream https://x-access-token:${{ secrets.UPSTREAM_TOKEN }}@github.com/dilawaizkhan08/PiLIMS.git
-          git fetch upstream main
-          git push -f origin upstream/main:refs/heads/upstream-dilawaiz
+          git remote add hamid https://x-access-token:${{ secrets.UPSTREAM_TOKEN }}@github.com/hamid1018/final-year-project-backend.git
+          git fetch hamid main
+          git push -f origin hamid/main:refs/heads/upstream-hamid
