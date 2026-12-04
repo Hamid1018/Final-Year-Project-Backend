@@ -2,6 +2,7 @@ import re
 from datetime import datetime
 
 CONFIDENCE_THRESHOLD = 0.80
+UNREADABLE_CONFIDENCE_THRESHOLD = 0.45
 
 DATE_FORMATS = (
     "%Y-%m-%d",   # 2025-06-19
@@ -69,6 +70,19 @@ def normalize_iso_date(raw_value: str) -> str:
     return cleaned
 
 
+def _has_unreadable_chars(value: str) -> bool:
+    if not value:
+        return False
+    if "\ufffd" in value or "??" in value:
+        return True
+    # High ratio of non-alphanumeric symbols relative to alphanumeric characters
+    alnum_count = sum(1 for ch in value if ch.isalnum())
+    punct_or_sym_count = sum(
+        1 for ch in value if not ch.isalnum() and not ch.isspace() and ch not in "-/.:±%°()"
+    )
+    return alnum_count > 0 and punct_or_sym_count >= max(2, alnum_count // 2)
+
+
 DOCUMENT_SCHEMAS = {
     "calibration_certificate": {
         "certificate_number": [
@@ -92,6 +106,9 @@ DOCUMENT_SCHEMAS = {
         ],
         "due_date": [
             r"(?:N[eo]xt\s*(?:Cal[il1]brat[il1h][oa]n\s*)?Due|Due)\s*(?:D[ao]t[eo])?\s*[:\-;!|]?\s*(\d{1,4}[\-\/\.]\w{2,9}[\-\/\.]\d{2,4})"
+        ],
+        "uncertainty": [
+            r"(?:Measurement\s*)?Uncertainty\s*[:\-;!|]?\s*([±\+\-]?\s*\d+(?:\.\d+)?\s*(?:%|ppm|mg|g|kg|ml|l|°?[CF]|V|A|mm|cm|m)?)"
         ],
         "reference_standard": [
             r"Ref[eo]r[eo]nc[eo]\s*St[ao]nd[ao]rd\s*[:\-;!|]\s*([^\n]+)"
@@ -225,9 +242,20 @@ def extract_structured_fields(
             extracted_fields[field_name] = matched_val
             field_confidences[field_name] = conf
 
-            if conf < CONFIDENCE_THRESHOLD:
+            if _has_unreadable_chars(matched_val) or conf < UNREADABLE_CONFIDENCE_THRESHOLD:
                 low_confidence_flags.append({
                     "field": field_name,
+                    "flag_type": "unreadable",
+                    "confidence": conf,
+                    "reason": (
+                        f"Potentially unreadable/garbled value '{matched_val}' "
+                        f"(confidence {conf:.2f}); manual verification required"
+                    ),
+                })
+            elif conf < CONFIDENCE_THRESHOLD:
+                low_confidence_flags.append({
+                    "field": field_name,
+                    "flag_type": "low_confidence",
                     "confidence": conf,
                     "reason": f"OCR confidence ({conf:.2f}) below {CONFIDENCE_THRESHOLD:.2f}",
                 })
@@ -236,6 +264,7 @@ def extract_structured_fields(
             field_confidences[field_name] = 0.0
             low_confidence_flags.append({
                 "field": field_name,
+                "flag_type": "missing",
                 "confidence": 0.0,
                 "reason": "Field not detected in OCR text; requires manual entry",
             })

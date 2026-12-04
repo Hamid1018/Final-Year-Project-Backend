@@ -16,10 +16,9 @@ urlpatterns = [
     
     path("admin/", admin.site.urls),
     path("api/", include("app.urls")),
-<<<<<<< HEAD
-=======
+
     path("api/ai/", include("ai.urls")),
->>>>>>> origin/upstream-hamid
+
     # path("events/", include("django_eventstream.urls")),
 
 ] + static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)
