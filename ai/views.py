@@ -5,6 +5,8 @@ from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
+from django.core.exceptions import ObjectDoesNotExist, ValidationError
+from ai.services.file_validation import validate_uploaded_certificate_file
 from django.core.exceptions import ObjectDoesNotExist
 from ai.services.ocr_review import (
     approve_and_commit_ocr_draft,
@@ -25,8 +27,6 @@ from ai.services.nc_classifier import classify_nonconformity
 from ai.services.ocr_engine import detect_and_recognize_text
 from app.models import Investigation
 from app.permissions import HasModulePermission
-
-from ai.services.similar_case_retriever import retrieve_similar_nonconformities
 
 
 class CertificateUploadView(APIView):
@@ -175,32 +175,14 @@ class CAPAClassifyView(APIView):
         payload["top_reference_cases"] = prediction["top_reference_cases"]
         return Response(payload, status=status.HTTP_201_CREATED)
 
-#  when form React UI edit category/severity save into database 
+
 class CAPADraftDetailView(APIView):
     permission_classes = [IsAuthenticated, HasModulePermission]
-    parser_classes = [JSONParser]
     required_permission_module = "ai_capaanalysisdraft"
     required_permission_action = "view"
 
     def get(self, request, analysis_id):
         draft = get_object_or_404(CAPAAnalysisDraft, id=analysis_id)
-        return Response(CAPAAnalysisDraftSerializer(draft).data, status=status.HTTP_200_OK)
-
-    def patch(self, request, analysis_id):
-        draft = get_object_or_404(CAPAAnalysisDraft, id=analysis_id)
-        if draft.approval_status == "approved":
-            return Response(
-                {"detail": "Approved CAPA drafts cannot be modified."},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        updated_fields = ["updated_at"]
-        for field in ("final_category", "final_severity", "reviewer_notes"):
-            if field in request.data and request.data[field] is not None:
-                setattr(draft, field, str(request.data[field]).strip())
-                updated_fields.append(field)
-
-        draft.save(update_fields=updated_fields)
         return Response(CAPAAnalysisDraftSerializer(draft).data, status=status.HTTP_200_OK)
 
 
@@ -445,36 +427,3 @@ class CertificateOCRApproveView(APIView):
             CertificateDocumentSerializer(approved_doc, context={"request": request}).data,
             status=status.HTTP_200_OK,
         )
-
-
-    # Retrieve similar past nonconformities with permission checks & no-match handling.
-class CAPASimilarCasesView(APIView):
-    permission_classes = [IsAuthenticated, HasModulePermission]
-    parser_classes = [JSONParser]
-    required_permission_module = "ai_capaanalysisdraft"
-    required_permission_action = "view"
-
-    def post(self, request):
-        description = (request.data.get("incident_description") or "").strip()
-        lab_section = (request.data.get("lab_section") or "").strip()
-        analysis_id = request.data.get("analysis_id")
-        top_k = int(request.data.get("top_k", 5))
-
-        if analysis_id and not description:
-            draft = get_object_or_404(CAPAAnalysisDraft, id=analysis_id)
-            description = draft.incident_description
-            lab_section = lab_section or draft.lab_section
-
-        if not description:
-            return Response(
-                {"detail": "Provide 'incident_description' or a valid 'analysis_id'."},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        result = retrieve_similar_nonconformities(
-            query_description=description,
-            user=request.user,
-            lab_section=lab_section,
-            top_k=min(max(top_k, 1), 10),
-        )
-        return Response(result, status=status.HTTP_200_OK)
