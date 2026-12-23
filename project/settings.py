@@ -188,12 +188,19 @@ DATABASES = {
 FRONTEND_BASE_URL = os.getenv("FRONTEND_BASE_URL", "" )
 
 # ======================
-# SOP AI ASSISTANT (LLM)
+# SOP AI ASSISTANT (LLM & VECTOR INDEX)
 # ======================
 LLM_API_KEY = os.getenv("LLM_API_KEY", "").strip()
 LLM_PROVIDER = os.getenv("LLM_PROVIDER", "").strip().lower()
 LLM_MODEL = os.getenv("LLM_MODEL", "").strip()
 LLM_BASE_URL = os.getenv("LLM_BASE_URL", "").strip()
+
+SOP_EMBEDDING_BACKEND = os.getenv("SOP_EMBEDDING_BACKEND", "auto").strip().lower()
+SOP_EMBEDDING_MODEL = os.getenv(
+    "SOP_EMBEDDING_MODEL", "sentence-transformers/all-MiniLM-L6-v2"
+).strip()
+SOP_CHUNK_MAX_CHARS = int(os.getenv("SOP_CHUNK_MAX_CHARS", "1000"))
+SOP_CHUNK_OVERLAP_CHARS = int(os.getenv("SOP_CHUNK_OVERLAP_CHARS", "150"))
 
 # DATABASES = {
 #     "default": {

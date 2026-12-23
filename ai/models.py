@@ -195,6 +195,12 @@ class SOPDocument(models.Model):
         ("superseded", "Superseded"),
         ("withdrawn", "Withdrawn"),
     ]
+    INDEX_STATUS_CHOICES = [
+        ("pending", "Pending Indexing"),
+        ("indexed", "Indexed in Vector Store"),
+        ("excluded", "Excluded (Non-Effective)"),
+        ("failed", "Indexing Failed"),
+    ]
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     document_code = models.CharField(max_length=60)
@@ -211,6 +217,25 @@ class SOPDocument(models.Model):
     sha256_checksum = models.CharField(max_length=64, blank=True, default="")
     is_synthetic = models.BooleanField(default=False)
     is_deleted = models.BooleanField(default=False)
+
+    # A1-02: Approval, withdrawal, and vector index lifecycle metadata
+    approved_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="approved_sop_documents",
+    )
+    approved_at = models.DateTimeField(null=True, blank=True)
+    withdrawn_at = models.DateTimeField(null=True, blank=True)
+    withdrawal_reason = models.TextField(blank=True, default="")
+    index_status = models.CharField(
+        max_length=25, choices=INDEX_STATUS_CHOICES, default="pending"
+    )
+    indexed_version = models.CharField(max_length=30, blank=True, default="")
+    indexed_checksum = models.CharField(max_length=64, blank=True, default="")
+    last_indexed_at = models.DateTimeField(null=True, blank=True)
+
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,
@@ -231,6 +256,9 @@ class SOPDocument(models.Model):
             )
         ]
 
+    def is_effective_for_indexing(self) -> bool:
+        return self.status == "effective" and not self.is_deleted
+
     def __str__(self):
         return f"{self.document_code} v{self.version} — {self.title}"
 
@@ -246,8 +274,10 @@ class SOPChunk(models.Model):
     section_number = models.CharField(max_length=40, blank=True, default="")
     section_title = models.CharField(max_length=255, blank=True, default="")
     iso17025_clause = models.CharField(max_length=40, blank=True, default="")
+    clauses_referenced = models.JSONField(default=list)
     page_number = models.PositiveIntegerField(default=1)
     content = models.TextField()
+    chunk_hash = models.CharField(max_length=64, blank=True, default="")
     token_count = models.PositiveIntegerField(default=0)
     created_at = models.DateTimeField(auto_now_add=True)
 
@@ -264,6 +294,95 @@ class SOPChunk(models.Model):
     def __str__(self):
         section = f"Sec {self.section_number}" if self.section_number else f"Chunk {self.chunk_index}"
         return f"{self.document.document_code} v{self.document.version} ({section})"
+
+
+class SOPVectorRecord(models.Model):
+    """Stores dense embeddings and denormalized version metadata for effective SOP chunks."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    document = models.ForeignKey(
+        SOPDocument,
+        on_delete=models.CASCADE,
+        related_name="vector_records",
+    )
+    chunk = models.OneToOneField(
+        SOPChunk,
+        on_delete=models.CASCADE,
+        related_name="vector_record",
+    )
+    document_code = models.CharField(max_length=60, db_index=True)
+    version = models.CharField(max_length=30, db_index=True)
+    status = models.CharField(max_length=20, db_index=True, default="effective")
+    effective_date = models.DateField(null=True, blank=True)
+    iso17025_clause = models.CharField(max_length=40, blank=True, default="", db_index=True)
+    section_number = models.CharField(max_length=40, blank=True, default="")
+    section_title = models.CharField(max_length=255, blank=True, default="")
+    page_number = models.PositiveIntegerField(default=1)
+    chunk_index = models.PositiveIntegerField()
+    chunk_hash = models.CharField(max_length=64, blank=True, default="")
+    embedding_model = models.CharField(max_length=120, db_index=True)
+    embedding_dim = models.PositiveIntegerField(default=384)
+    embedding = models.JSONField(default=list)
+    indexed_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "ai_sopvectorrecord"
+        ordering = ["document_code", "chunk_index"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["document", "chunk_index"],
+                name="unique_sop_vector_doc_chunk",
+            )
+        ]
+
+    def __str__(self):
+        return f"Vector {self.document_code} v{self.version} #{self.chunk_index} ({self.embedding_model})"
+
+
+class SOPIndexLog(models.Model):
+    """Audit trail of SOP vector indexing, reindexing, and withdrawal/exclusion events."""
+
+    ACTION_CHOICES = [
+        ("indexed", "Indexed"),
+        ("reindexed", "Reindexed"),
+        ("excluded", "Excluded (Non-Effective)"),
+        ("withdrawn", "Removed (Withdrawn)"),
+        ("superseded", "Removed (Superseded)"),
+        ("deleted", "Removed (Deleted)"),
+        ("failed", "Indexing Failed"),
+    ]
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    document = models.ForeignKey(
+        SOPDocument,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="index_logs",
+    )
+    document_code = models.CharField(max_length=60, db_index=True)
+    version = models.CharField(max_length=30)
+    action = models.CharField(max_length=20, choices=ACTION_CHOICES)
+    chunks_count = models.PositiveIntegerField(default=0)
+    vectors_count = models.PositiveIntegerField(default=0)
+    embedding_model = models.CharField(max_length=120, blank=True, default="")
+    reason = models.CharField(max_length=255, blank=True, default="")
+    details = models.JSONField(default=dict)
+    triggered_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="sop_index_logs",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "ai_sopindexlog"
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"[{self.action}] {self.document_code} v{self.version}"
 
 
 class SOPChatSession(models.Model):

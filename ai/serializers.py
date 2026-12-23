@@ -227,6 +227,9 @@ class SOPChatSessionSerializer(serializers.ModelSerializer):
 
 
 class SOPChunkSerializer(serializers.ModelSerializer):
+    embedding_model = serializers.SerializerMethodField()
+    embedding_dim = serializers.SerializerMethodField()
+
     class Meta:
         model = SOPChunk
         fields = [
@@ -235,13 +238,28 @@ class SOPChunkSerializer(serializers.ModelSerializer):
             "section_number",
             "section_title",
             "iso17025_clause",
+            "clauses_referenced",
             "page_number",
+            "chunk_hash",
+            "token_count",
+            "embedding_model",
+            "embedding_dim",
             "content",
         ]
+
+    def get_embedding_model(self, obj):
+        vec = getattr(obj, "vector_record", None)
+        return vec.embedding_model if vec else ""
+
+    def get_embedding_dim(self, obj):
+        vec = getattr(obj, "vector_record", None)
+        return vec.embedding_dim if vec else None
 
 
 class SOPDocumentListSerializer(serializers.ModelSerializer):
     chunk_count = serializers.IntegerField(read_only=True)
+    vector_count = serializers.IntegerField(read_only=True)
+    embedding_model = serializers.SerializerMethodField()
 
     class Meta:
         model = SOPDocument
@@ -257,12 +275,23 @@ class SOPDocumentListSerializer(serializers.ModelSerializer):
             "effective_date",
             "review_due_date",
             "is_synthetic",
+            "index_status",
+            "indexed_version",
+            "last_indexed_at",
             "chunk_count",
+            "vector_count",
+            "embedding_model",
         ]
+
+    def get_embedding_model(self, obj):
+        first_vec = obj.vector_records.values_list("embedding_model", flat=True).first()
+        return first_vec or ""
 
 
 class SOPDocumentDetailSerializer(serializers.ModelSerializer):
     chunks = SOPChunkSerializer(many=True, read_only=True)
+    vector_count = serializers.SerializerMethodField()
+    embedding_model = serializers.SerializerMethodField()
 
     class Meta:
         model = SOPDocument
@@ -279,5 +308,50 @@ class SOPDocumentDetailSerializer(serializers.ModelSerializer):
             "review_due_date",
             "sha256_checksum",
             "is_synthetic",
+            "index_status",
+            "indexed_version",
+            "indexed_checksum",
+            "last_indexed_at",
+            "withdrawn_at",
+            "withdrawal_reason",
+            "vector_count",
+            "embedding_model",
             "chunks",
         ]
+
+    def get_vector_count(self, obj):
+        return obj.vector_records.count()
+
+    def get_embedding_model(self, obj):
+        return obj.vector_records.values_list("embedding_model", flat=True).first() or ""
+
+
+class SOPDocumentWriteSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = SOPDocument
+        fields = [
+            "id",
+            "document_code",
+            "title",
+            "version",
+            "status",
+            "iso17025_clause",
+            "category",
+            "owner_role",
+            "effective_date",
+            "review_due_date",
+            "file",
+            "raw_content",
+            "withdrawal_reason",
+            "is_synthetic",
+        ]
+        read_only_fields = ["id"]
+
+    def validate_file(self, uploaded_file):
+        from ai.services.sop_extraction import validate_sop_file
+
+        try:
+            validate_sop_file(uploaded_file)
+        except ValueError as exc:
+            raise serializers.ValidationError(str(exc))
+        return uploaded_file

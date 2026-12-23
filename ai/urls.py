@@ -14,11 +14,14 @@ from ai.views import (
     CertificateOCRExtractView,
     CertificateOCRReviewView,
     CertificateUploadView,
+    SOPBulkReindexView,
     SOPChatSessionDetailView,
     SOPChatSessionListView,
     SOPChatView,
     SOPDocumentDetailView,
     SOPDocumentListView,
+    SOPDocumentReindexView,
+    SOPIndexStatusView,
 )
 
 urlpatterns = [
@@ -42,4 +45,8 @@ urlpatterns = [
     path("sop/sessions/<uuid:session_id>/", SOPChatSessionDetailView.as_view(), name="ai-sop-session-detail"),
     path("sop/documents/", SOPDocumentListView.as_view(), name="ai-sop-documents"),
     path("sop/documents/<uuid:document_id>/", SOPDocumentDetailView.as_view(), name="ai-sop-document-detail"),
+    path("sop/documents/<uuid:document_id>/reindex/", SOPDocumentReindexView.as_view(), name="ai-sop-document-reindex"),
+    # A1-02: Vector Store Status & Bulk Reindexing
+    path("sop/index/status/", SOPIndexStatusView.as_view(), name="ai-sop-index-status"),
+    path("sop/index/reindex/", SOPBulkReindexView.as_view(), name="ai-sop-index-reindex"),
 ]

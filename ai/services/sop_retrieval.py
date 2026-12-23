@@ -1,44 +1,70 @@
-import hashlib
+"""
+SOP indexing, withdrawal exclusion, and hybrid semantic + lexical retrieval service.
+Covers A1-01 retrieval integration and A1-02 (S2-08..S2-14) vector store lifecycle.
+"""
+
 import math
 import re
+import threading
 from collections import Counter
 
 from django.db import transaction
 from django.db.models import Max
-from pypdf import PdfReader
+from django.utils import timezone
 
-from ai.models import SOPChunk, SOPDocument
+from ai.models import SOPChunk, SOPDocument, SOPIndexLog, SOPVectorRecord
+from ai.services.sop_chunking import (
+    STOPWORDS,
+    chunk_sop_content,
+    stem_token,
+    tokenize_text,
+)
+from ai.services.sop_embeddings import (
+    embed_query,
+    embed_texts,
+    format_chunk_for_embedding,
+    get_embedding_backend_info,
+)
+from ai.services.sop_extraction import (
+    compute_text_sha256,
+    extract_sop_content,
+    extract_text_from_sop_file,
+)
+from ai.services.sop_vector_store import (
+    cosine_similarity_scores,
+    delete_document_vectors,
+    get_vector_store_stats,
+    identify_effective_sops,
+    upsert_document_vectors,
+)
 
 DEFAULT_TOP_K = 4
-MIN_SIMILARITY_SCORE = 0.14
+MIN_LEXICAL_SCORE = 0.14
+MIN_HYBRID_SCORE = 0.30
+MIN_SEMANTIC_ONLY_SCORE = 0.48
 MIN_EXACT_MATCH_SCORE = 0.10
-MAX_CHUNK_CHARS = 1200
+MAX_CHUNK_CHARS = 1000
 
-STOPWORDS = {
-    "a", "an", "the", "and", "or", "but", "if", "then", "else", "when", "what",
-    "which", "who", "whom", "where", "why", "how", "is", "are", "was", "were",
-    "be", "been", "being", "have", "has", "had", "do", "does", "did", "can",
-    "could", "should", "would", "may", "might", "must", "will", "shall", "to",
-    "of", "in", "on", "at", "by", "for", "with", "from", "into", "about", "as",
-    "that", "this", "these", "those", "it", "its", "they", "their", "them",
-    "we", "our", "you", "your", "i", "me", "my", "please", "tell", "give",
-    "explain", "describe", "procedure", "sop", "document", "according", "under",
-    "need", "needs", "want", "know", "per", "any", "all", "no", "not", "also",
-    "only", "used", "use", "using", "there", "here", "over", "after", "before",
-    "during", "between", "through", "such", "than", "very", "more", "most",
-}
-
-_SECTION_HEADER_RE = re.compile(
-    r"^(?:#{1,3}\s+)?(\d+(?:\.\d+){0,3})\s+([A-Za-z][^\n]{1,120})$"
-)
 _DOC_CODE_RE = re.compile(r"\bSOP-[A-Z]{2,6}-\d{2,4}\b", re.IGNORECASE)
-_CLAUSE_RE = re.compile(r"\bclause\s+(\d+(?:\.\d+){1,2})\b|\b([4-8]\.\d{1,2}(?:\.\d{1,2})?)\b", re.IGNORECASE)
+_CLAUSE_RE = re.compile(
+    r"\bclause\s+(\d+(?:\.\d+){1,2})\b|\b([4-8]\.\d{1,2}(?:\.\d{1,2})?)\b",
+    re.IGNORECASE,
+)
 
+_INDEX_GUARD = threading.local()
 _INDEX_CACHE = {
     "signature": None,
     "records": [],
     "idf": {},
 }
+
+# Re-exported aliases for backward compatibility with A1-01 callers
+_stem_token = stem_token
+_tokenize = tokenize_text
+
+
+def is_indexing_in_progress() -> bool:
+    return bool(getattr(_INDEX_GUARD, "active", False))
 
 
 def invalidate_sop_index_cache():
@@ -47,179 +73,303 @@ def invalidate_sop_index_cache():
     _INDEX_CACHE["idf"] = {}
 
 
-def _stem_token(token: str) -> str:
-    """Lightweight suffix normalizer so inflections match without external NLP downloads."""
-    if len(token) <= 3 or token.isdigit():
-        return token
-    for suffix, min_len in (
-        ("ization", 9), ("ations", 8), ("ation", 7), ("itions", 8), ("ition", 7),
-        ("ments", 7), ("ment", 6), ("ities", 7), ("ity", 5), ("ating", 7),
-        ("ated", 6), ("ing", 5), ("ied", 5), ("ies", 5), ("ers", 5),
-        ("ed", 4), ("es", 4), ("s", 4),
-    ):
-        if token.endswith(suffix) and len(token) >= min_len:
-            stem = token[: -len(suffix)]
-            if suffix in ("ied", "ies"):
-                return stem + "y"
-            if suffix in ("ating", "ated"):
-                return stem + "at"
-            return stem
-    return token
-
-
-def _tokenize(text: str) -> list[str]:
-    raw_tokens = re.findall(r"[a-z0-9]+(?:-[a-z0-9]+)*", (text or "").lower())
-    result = []
-    for tok in raw_tokens:
-        if "-" in tok:
-            # Keep compound code tokens (e.g. sop-cal-001) and constituent words
-            if len(tok) > 2:
-                result.append(tok)
-            parts = [p for p in tok.split("-") if p]
-            for part in parts:
-                if (len(part) > 2 or part.isdigit()) and part not in STOPWORDS:
-                    result.append(_stem_token(part))
-        elif (len(tok) > 2 or re.match(r"^[4-8]$", tok)) and tok not in STOPWORDS:
-            result.append(_stem_token(tok))
-    return result
-
-
-def compute_text_sha256(text: str) -> str:
-    return hashlib.sha256((text or "").encode("utf-8")).hexdigest()
-
-
-def extract_text_from_sop_file(file_path: str) -> list[tuple[int, str]]:
-    """Returns list of (page_number, page_text) tuples from a PDF or UTF-8 text file."""
-    lower = (file_path or "").lower()
-    if lower.endswith(".pdf"):
-        reader = PdfReader(file_path)
-        pages = []
-        for idx, page in enumerate(reader.pages, start=1):
-            text = (page.extract_text() or "").strip()
-            if text:
-                pages.append((idx, text))
-        return pages
-
-    with open(file_path, mode="r", encoding="utf-8", errors="replace") as handle:
-        content = handle.read().strip()
-    return [(1, content)] if content else []
-
-
-def _split_long_section(body: str, max_chars: int = MAX_CHUNK_CHARS) -> list[str]:
-    paragraphs = [p.strip() for p in re.split(r"\n\s*\n", body or "") if p.strip()]
-    if not paragraphs:
-        return []
-    chunks = []
-    current = ""
-    for para in paragraphs:
-        if not current:
-            current = para
-        elif len(current) + 2 + len(para) <= max_chars:
-            current = f"{current}\n\n{para}"
-        else:
-            chunks.append(current)
-            current = para
-    if current:
-        chunks.append(current)
-    return chunks
-
-
-def chunk_sop_content(pages: list[tuple[int, str]], default_clause: str = "") -> list[dict]:
-    """Splits SOP pages into section-aware chunks preserving section numbers and pages."""
-    sections = []
-    for page_num, page_text in pages:
-        current_num = ""
-        current_title = "General"
-        buffer_lines = []
-
-        def flush():
-            body = "\n".join(buffer_lines).strip()
-            if body:
-                sections.append((page_num, current_num, current_title, body))
-
-        for raw_line in (page_text or "").splitlines():
-            line = raw_line.strip()
-            header_match = _SECTION_HEADER_RE.match(line)
-            if header_match:
-                flush()
-                current_num = header_match.group(1).strip()
-                current_title = header_match.group(2).strip().rstrip(":")
-                buffer_lines = []
-            else:
-                buffer_lines.append(raw_line)
-        flush()
-
-    chunks = []
-    chunk_index = 0
-    for page_num, sec_num, sec_title, body in sections:
-        parts = _split_long_section(body)
-        for part in parts:
-            clause = default_clause
-            clause_match = _CLAUSE_RE.search(f"{sec_title} {part}")
-            if clause_match:
-                matched_clause = clause_match.group(1) or clause_match.group(2)
-                if matched_clause and not clause:
-                    clause = matched_clause
-            chunks.append({
-                "chunk_index": chunk_index,
-                "section_number": sec_num,
-                "section_title": sec_title,
-                "iso17025_clause": clause,
-                "page_number": page_num,
-                "content": part,
-                "token_count": len(_tokenize(part)),
-            })
-            chunk_index += 1
-    return chunks
+def _exclusion_action_for_doc(doc: SOPDocument) -> str:
+    if doc.is_deleted:
+        return "deleted"
+    if doc.status == "withdrawn":
+        return "withdrawn"
+    if doc.status == "superseded":
+        return "superseded"
+    return "excluded"
 
 
 @transaction.atomic
-def index_sop_document(doc: SOPDocument) -> int:
+def remove_document_from_index(
+    doc: SOPDocument,
+    user=None,
+    reason: str = "",
+) -> dict:
     """
-    Indexes an effective SOPDocument into SOPChunk rows.
-    Draft, superseded, withdrawn, or soft-deleted documents have chunks cleared
-    so obsolete instructions are never retrieved.
+    S2-14: Purges chunks and vector embeddings for withdrawn, superseded, draft,
+    or soft-deleted SOP documents and logs the exclusion event.
     """
-    doc.chunks.all().delete()
+    had_vectors = SOPVectorRecord.objects.filter(document=doc).count()
+    had_chunks = SOPChunk.objects.filter(document=doc).count()
 
-    if doc.is_deleted or doc.status != "effective":
-        invalidate_sop_index_cache()
-        return 0
+    deleted_vectors = delete_document_vectors(doc)
+    deleted_chunks, _ = SOPChunk.objects.filter(document=doc).delete()
 
-    pages = []
-    if doc.file:
-        try:
-            pages = extract_text_from_sop_file(doc.file.path)
-        except Exception:
-            pages = []
-    if not pages and doc.raw_content.strip():
-        pages = [(1, doc.raw_content.strip())]
+    action = _exclusion_action_for_doc(doc)
+    update_fields = ["index_status", "indexed_version", "indexed_checksum", "last_indexed_at", "updated_at"]
+    doc.index_status = "excluded"
+    doc.indexed_version = ""
+    doc.indexed_checksum = ""
+    doc.last_indexed_at = None
 
-    if not pages:
-        invalidate_sop_index_cache()
-        return 0
+    if doc.status == "withdrawn" and not doc.withdrawn_at:
+        doc.withdrawn_at = timezone.now()
+        update_fields.append("withdrawn_at")
+    if doc.status == "withdrawn" and reason and not doc.withdrawal_reason:
+        doc.withdrawal_reason = reason
+        update_fields.append("withdrawal_reason")
 
-    combined_text = "\n\n".join(text for _, text in pages)
-    new_checksum = compute_text_sha256(combined_text)
-    if doc.sha256_checksum != new_checksum:
-        doc.sha256_checksum = new_checksum
-        doc.save(update_fields=["sha256_checksum", "updated_at"])
+    prev_guard = is_indexing_in_progress()
+    _INDEX_GUARD.active = True
+    try:
+        doc.save(update_fields=update_fields)
+    finally:
+        _INDEX_GUARD.active = prev_guard
 
-    chunk_dicts = chunk_sop_content(pages, default_clause=doc.iso17025_clause)
-    SOPChunk.objects.bulk_create([
-        SOPChunk(document=doc, **c) for c in chunk_dicts
-    ])
+    if had_vectors or had_chunks or doc.status in ("withdrawn", "superseded") or doc.is_deleted:
+        SOPIndexLog.objects.create(
+            document=doc,
+            document_code=doc.document_code,
+            version=doc.version,
+            action=action,
+            chunks_count=deleted_chunks,
+            vectors_count=deleted_vectors,
+            reason=(reason or f"Document excluded from vector index (status={doc.status}, is_deleted={doc.is_deleted}).")[:255],
+            triggered_by=user if getattr(user, "is_authenticated", False) else None,
+        )
+
     invalidate_sop_index_cache()
-    return len(chunk_dicts)
+    return {
+        "document_id": str(doc.id),
+        "document_code": doc.document_code,
+        "version": doc.version,
+        "action": action,
+        "removed_chunks": deleted_chunks,
+        "removed_vectors": deleted_vectors,
+    }
+
+
+def index_sop_document(
+    doc: SOPDocument,
+    user=None,
+    force: bool = False,
+    reason: str = "",
+) -> int:
+    """
+    S2-12, S2-13, S2-14:
+    - Effective, non-deleted SOPs are extracted, chunked with section/clause metadata,
+      embedded, and stored in SOPVectorRecord.
+    - Non-effective (draft/superseded/withdrawn) or soft-deleted SOPs are immediately
+      purged from SOPChunk and SOPVectorRecord.
+    Returns the number of active indexed chunks/vectors (0 if excluded).
+    """
+    if not doc.is_effective_for_indexing():
+        remove_document_from_index(doc, user=user, reason=reason)
+        return 0
+
+    try:
+        file_path = doc.file.path if doc.file else None
+    except Exception:
+        file_path = None
+
+    try:
+        extracted = extract_sop_content(file_path=file_path, raw_content=doc.raw_content)
+        pages = extracted["pages"]
+        checksum = extracted["sha256_checksum"]
+        if not pages or not checksum:
+            remove_document_from_index(
+                doc,
+                user=user,
+                reason=reason or "No extractable text found in SOP document.",
+            )
+            return 0
+
+        backend_info = get_embedding_backend_info()
+        existing_vectors_qs = SOPVectorRecord.objects.filter(document=doc)
+        existing_vector_count = existing_vectors_qs.count()
+        existing_models = set(existing_vectors_qs.values_list("embedding_model", flat=True).distinct())
+
+        # Skip redundant re-embedding if content, version, and encoder are unchanged
+        if (
+            not force
+            and doc.index_status == "indexed"
+            and doc.indexed_checksum == checksum
+            and doc.indexed_version == doc.version
+            and existing_vector_count > 0
+            and existing_models == {backend_info["model_name"]}
+        ):
+            existing_vectors_qs.update(
+                document_code=doc.document_code,
+                version=doc.version,
+                status=doc.status,
+                effective_date=doc.effective_date,
+            )
+            return existing_vector_count
+
+        had_prior_index = doc.last_indexed_at is not None or existing_vector_count > 0
+        chunk_dicts = chunk_sop_content(pages, default_clause=doc.iso17025_clause)
+        if not chunk_dicts:
+            remove_document_from_index(
+                doc,
+                user=user,
+                reason=reason or "Document produced zero chunks.",
+            )
+            return 0
+
+        texts_to_embed = [
+            format_chunk_for_embedding(
+                document_code=doc.document_code,
+                version=doc.version,
+                title=doc.title,
+                section_number=c["section_number"],
+                section_title=c["section_title"],
+                iso17025_clause=c["iso17025_clause"],
+                content=c["content"],
+            )
+            for c in chunk_dicts
+        ]
+        vectors, emb_meta = embed_texts(texts_to_embed)
+
+        with transaction.atomic():
+            delete_document_vectors(doc)
+            SOPChunk.objects.filter(document=doc).delete()
+
+            created_chunks = SOPChunk.objects.bulk_create([
+                SOPChunk(document=doc, **c) for c in chunk_dicts
+            ])
+            vector_count = upsert_document_vectors(
+                doc=doc,
+                chunks=created_chunks,
+                vectors=vectors,
+                embedding_model=emb_meta["model_name"],
+                embedding_dim=emb_meta["embedding_dim"],
+            )
+
+            doc.sha256_checksum = checksum
+            doc.index_status = "indexed"
+            doc.indexed_version = doc.version
+            doc.indexed_checksum = checksum
+            doc.last_indexed_at = timezone.now()
+
+            prev_guard = is_indexing_in_progress()
+            _INDEX_GUARD.active = True
+            try:
+                doc.save(
+                    update_fields=[
+                        "sha256_checksum",
+                        "index_status",
+                        "indexed_version",
+                        "indexed_checksum",
+                        "last_indexed_at",
+                        "updated_at",
+                    ]
+                )
+            finally:
+                _INDEX_GUARD.active = prev_guard
+
+            action = "reindexed" if had_prior_index else "indexed"
+            SOPIndexLog.objects.create(
+                document=doc,
+                document_code=doc.document_code,
+                version=doc.version,
+                action=action,
+                chunks_count=len(created_chunks),
+                vectors_count=vector_count,
+                embedding_model=emb_meta["model_name"],
+                reason=(reason or f"Document {action} via {extracted['method_used']} ({emb_meta['backend']}).")[:255],
+                details={
+                    "extraction_method": extracted["method_used"],
+                    "page_count": extracted["page_count"],
+                    "char_count": extracted["char_count"],
+                    "embedding_backend": emb_meta["backend"],
+                    "embedding_dim": emb_meta["embedding_dim"],
+                    "sha256_checksum": checksum,
+                },
+                triggered_by=user if getattr(user, "is_authenticated", False) else None,
+            )
+
+        invalidate_sop_index_cache()
+        return vector_count
+
+    except Exception as exc:
+        prev_guard = is_indexing_in_progress()
+        _INDEX_GUARD.active = True
+        try:
+            doc.index_status = "failed"
+            doc.save(update_fields=["index_status", "updated_at"])
+        finally:
+            _INDEX_GUARD.active = prev_guard
+
+        SOPIndexLog.objects.create(
+            document=doc,
+            document_code=doc.document_code,
+            version=doc.version,
+            action="failed",
+            reason=str(exc)[:255],
+            triggered_by=user if getattr(user, "is_authenticated", False) else None,
+        )
+        invalidate_sop_index_cache()
+        raise
+
+
+def reindex_all_sops(user=None, force: bool = False, document_code: str = "") -> dict:
+    """S2-13 & S2-14: Reindexes all effective SOPs and purges any non-effective vectors."""
+    qs = SOPDocument.objects.all().order_by("document_code", "-version")
+    if document_code:
+        qs = qs.filter(document_code__iexact=document_code.strip())
+
+    indexed_docs = 0
+    excluded_docs = 0
+    total_vectors = 0
+    errors = []
+
+    for doc in qs:
+        try:
+            if doc.is_effective_for_indexing():
+                count = index_sop_document(
+                    doc,
+                    user=user,
+                    force=force,
+                    reason="Bulk reindex requested" if force else "Scheduled/incremental index sync",
+                )
+                indexed_docs += 1
+                total_vectors += count
+            else:
+                remove_document_from_index(
+                    doc,
+                    user=user,
+                    reason="Excluded during bulk index sync",
+                )
+                excluded_docs += 1
+        except Exception as exc:
+            errors.append({
+                "document_code": doc.document_code,
+                "version": doc.version,
+                "error": str(exc),
+            })
+
+    return {
+        "indexed_documents": indexed_docs,
+        "excluded_documents": excluded_docs,
+        "total_active_vectors": total_vectors,
+        "errors": errors,
+        "embedding_backend": get_embedding_backend_info(),
+        "stats": get_vector_store_stats(),
+    }
 
 
 def _get_index_signature():
-    qs = SOPChunk.objects.filter(
+    chunk_qs = SOPChunk.objects.filter(
         document__status="effective",
         document__is_deleted=False,
     )
-    agg = qs.aggregate(max_doc_updated=Max("document__updated_at"))
-    return (qs.count(), agg["max_doc_updated"])
+    vec_qs = SOPVectorRecord.objects.filter(
+        status="effective",
+        document__status="effective",
+        document__is_deleted=False,
+    )
+    c_agg = chunk_qs.aggregate(max_doc_updated=Max("document__updated_at"))
+    v_agg = vec_qs.aggregate(max_vec_indexed=Max("indexed_at"))
+    return (
+        chunk_qs.count(),
+        c_agg["max_doc_updated"],
+        vec_qs.count(),
+        v_agg["max_vec_indexed"],
+    )
 
 
 def build_sop_index(force_rebuild: bool = False):
@@ -236,20 +386,21 @@ def build_sop_index(force_rebuild: bool = False):
             document__status="effective",
             document__is_deleted=False,
         )
-        .select_related("document")
+        .select_related("document", "vector_record")
         .order_by("document__document_code", "chunk_index")
     )
 
     records = []
     for chunk in chunks:
         doc = chunk.document
+        vec_rec = getattr(chunk, "vector_record", None)
         searchable = (
             f"{doc.document_code} {doc.title} {doc.category} "
             f"{doc.iso17025_clause} {chunk.iso17025_clause} "
             f"{chunk.section_number} {chunk.section_title} {chunk.section_title} "
             f"{chunk.content}"
         )
-        tokens = _tokenize(searchable)
+        tokens = tokenize_text(searchable)
         records.append({
             "chunk_id": str(chunk.id),
             "document_id": str(doc.id),
@@ -268,6 +419,8 @@ def build_sop_index(force_rebuild: bool = False):
             "page_number": chunk.page_number,
             "chunk_index": chunk.chunk_index,
             "content": chunk.content,
+            "embedding": vec_rec.embedding if vec_rec else None,
+            "embedding_model": vec_rec.embedding_model if vec_rec else "",
             "tf": Counter(tokens),
         })
 
@@ -284,7 +437,10 @@ def build_sop_index(force_rebuild: bool = False):
 
     for rec in records:
         # Sublinear TF prevents repeated generic terms from drowning rare section-specific terms
-        vec = {term: (1.0 + math.log(count)) * idf.get(term, 1.0) for term, count in rec["tf"].items()}
+        vec = {
+            term: (1.0 + math.log(count)) * idf.get(term, 1.0)
+            for term, count in rec["tf"].items()
+        }
         norm = math.sqrt(sum(val * val for val in vec.values())) or 1.0
         rec["vec"] = {term: val / norm for term, val in vec.items()}
 
@@ -303,7 +459,7 @@ def _build_excerpt(content: str, query_tokens: set[str], max_len: int = 340) -> 
     best_idx = 0
     best_hits = -1
     for idx, sent in enumerate(sentences):
-        sent_tokens = set(_tokenize(sent))
+        sent_tokens = set(tokenize_text(sent))
         hits = len(sent_tokens & query_tokens)
         if hits > best_hits:
             best_hits = hits
@@ -321,18 +477,18 @@ def retrieve_relevant_sop_chunks(
     question: str,
     user=None,
     top_k: int = DEFAULT_TOP_K,
-    min_score: float = MIN_SIMILARITY_SCORE,
+    min_score: float = MIN_LEXICAL_SCORE,
 ) -> list[dict]:
     """
-    Retrieves ranked effective SOP chunks matching `question`.
-    `user` is accepted as an explicit extension point for A1-03 permission filtering.
+    Hybrid dense vector (SOPVectorRecord) + lexical TF-IDF retrieval over effective SOPs.
+    `user` is kept as an explicit extension point for A1-03 permission filtering.
     """
     _ = user
     records, idf = build_sop_index()
     if not records:
         return []
 
-    query_tokens = _tokenize(question)
+    query_tokens = tokenize_text(question)
     if not query_tokens:
         return []
 
@@ -349,8 +505,24 @@ def retrieve_relevant_sop_chunks(
         if (m.group(1) or m.group(2))
     }
 
+    # Compute vectorized dense cosine similarity over stored vectors matching current model
+    backend_info = get_embedding_backend_info()
+    active_model = backend_info["model_name"]
+    dense_scores = [0.0] * len(records)
+    vec_indices = [
+        idx for idx, rec in enumerate(records)
+        if rec["embedding"] and rec["embedding_model"] == active_model
+    ]
+    if vec_indices:
+        query_emb, _ = embed_query(question)
+        mat = [records[idx]["embedding"] for idx in vec_indices]
+        sims = cosine_similarity_scores(query_emb, mat)
+        for pos, rec_idx in enumerate(vec_indices):
+            dense_scores[rec_idx] = max(0.0, float(sims[pos]))
+
+    vec_index_set = set(vec_indices)
     scored = []
-    for rec in records:
+    for idx, rec in enumerate(records):
         matched_tokens = [term for term in q_vec if term in rec["vec"]]
         code_hit = rec["document_code"].upper() in explicit_codes
         clause_hit = bool(
@@ -359,27 +531,44 @@ def retrieve_relevant_sop_chunks(
             and any(rec["iso17025_clause"].startswith(cl) for cl in explicit_clauses)
         )
 
-        # Avoid accidental single-word noise matches unless code/clause was requested explicitly
-        if not code_hit and not clause_hit:
-            if len(q_token_set) >= 2 and len(matched_tokens) < 2:
+        lex_sim = sum(q_vec[term] * rec["vec"].get(term, 0.0) for term in q_vec)
+        sem_sim = dense_scores[idx]
+        has_vector = idx in vec_index_set
+
+        if has_vector:
+            # Hybrid fusion: semantic understanding + exact laboratory term precision
+            combined = (0.58 * sem_sim) + (0.42 * min(lex_sim * 1.8, 1.0))
+            boost = (0.28 if code_hit else 0.0) + (0.16 if clause_hit else 0.0)
+            final_score = min(combined + boost, 0.99)
+
+            passes_lexical = (
+                (len(q_token_set) >= 2 and len(matched_tokens) >= 2 and lex_sim >= min_score)
+                or (len(q_token_set) == 1 and len(matched_tokens) >= 1 and lex_sim >= min_score)
+            )
+            passes_semantic = sem_sim >= MIN_SEMANTIC_ONLY_SCORE
+            passes_hybrid = len(matched_tokens) >= 1 and final_score >= MIN_HYBRID_SCORE and lex_sim >= 0.06
+            if not (code_hit or clause_hit or passes_lexical or passes_semantic or passes_hybrid):
                 continue
-            if len(q_token_set) == 1 and len(matched_tokens) < 1:
+            retrieval_mode = "hybrid_vector"
+        else:
+            if not code_hit and not clause_hit:
+                if len(q_token_set) >= 2 and len(matched_tokens) < 2:
+                    continue
+                if len(q_token_set) == 1 and len(matched_tokens) < 1:
+                    continue
+            boost = (0.35 if code_hit else 0.0) + (0.18 if clause_hit else 0.0)
+            final_score = min(lex_sim + boost, 0.99)
+            effective_min = MIN_EXACT_MATCH_SCORE if (code_hit or clause_hit) else min_score
+            if final_score < effective_min:
                 continue
+            retrieval_mode = "lexical_tfidf"
 
-        sim = sum(q_vec[term] * rec["vec"].get(term, 0.0) for term in q_vec)
-        boost = (0.35 if code_hit else 0.0) + (0.18 if clause_hit else 0.0)
-        final_score = min(sim + boost, 0.99)
-        effective_min = MIN_EXACT_MATCH_SCORE if (code_hit or clause_hit) else min_score
-
-        if final_score < effective_min:
-            continue
-
-        scored.append((final_score, rec))
+        scored.append((final_score, sem_sim, lex_sim, retrieval_mode, rec))
 
     scored.sort(key=lambda item: item[0], reverse=True)
 
     results = []
-    for rank, (score, rec) in enumerate(scored[:top_k], start=1):
+    for rank, (score, sem_sim, lex_sim, retrieval_mode, rec) in enumerate(scored[:top_k], start=1):
         results.append({
             "citation_label": f"S{rank}",
             "chunk_id": rec["chunk_id"],
@@ -401,6 +590,27 @@ def retrieve_relevant_sop_chunks(
             "content": rec["content"],
             "relevance_score": round(score, 4),
             "relevance_percentage": round(score * 100, 1),
+            "semantic_score": round(sem_sim, 4),
+            "lexical_score": round(lex_sim, 4),
+            "retrieval_mode": retrieval_mode,
+            "embedding_model": rec["embedding_model"],
             "is_synthetic": rec["is_synthetic"],
         })
     return results
+
+
+__all__ = [
+    "DEFAULT_TOP_K",
+    "build_sop_index",
+    "chunk_sop_content",
+    "compute_text_sha256",
+    "extract_text_from_sop_file",
+    "get_vector_store_stats",
+    "identify_effective_sops",
+    "index_sop_document",
+    "invalidate_sop_index_cache",
+    "is_indexing_in_progress",
+    "reindex_all_sops",
+    "remove_document_from_index",
+    "retrieve_relevant_sop_chunks",
+]

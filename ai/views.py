@@ -21,6 +21,7 @@ from ai.models import (
     SOPChatSession,
     SOPDocument,
 )
+from django.utils import timezone
 from ai.serializers import (
     CAPAAnalysisDraftSerializer,
     CertificateDocumentSerializer,
@@ -29,9 +30,18 @@ from ai.serializers import (
     SOPChatSessionSerializer,
     SOPDocumentDetailSerializer,
     SOPDocumentListSerializer,
+    SOPDocumentWriteSerializer,
 )
 from ai.services.sop_answer_generator import generate_sop_answer
-from ai.services.sop_retrieval import retrieve_relevant_sop_chunks
+from ai.services.sop_embeddings import get_embedding_backend_info
+from ai.services.sop_extraction import compute_file_sha256
+from ai.services.sop_retrieval import (
+    get_vector_store_stats,
+    index_sop_document,
+    reindex_all_sops,
+    remove_document_from_index,
+    retrieve_relevant_sop_chunks,
+)
 from ai.services.capa_suggestions import (
     apply_fishbone_review,
     approve_capa_draft,
@@ -567,30 +577,212 @@ class SOPChatSessionDetailView(APIView):
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
+def _user_can_manage_sop_index(user) -> bool:
+    """Checks whether user is allowed to register, update, withdraw, or reindex SOPs."""
+    if not user or not user.is_authenticated:
+        return False
+    if getattr(user, "is_superuser", False) or getattr(user, "is_staff", False):
+        return True
+    role_val = str(getattr(user, "role", "") or "").lower()
+    allowed_role_keywords = ("admin", "quality", "document", "manager", "engineer")
+    if any(kw in role_val for kw in allowed_role_keywords):
+        return True
+    return user.roles.filter(
+        name__iregex=r"(admin|quality|document|manager|engineer)"
+    ).exists()
+
+
 class SOPDocumentListView(APIView):
-    """List indexed effective SOP documents available to the SOP AI Assistant."""
+    """
+    GET: List indexed effective SOP documents (all authenticated users).
+    POST: Register/upload a controlled SOP document and sync it with the vector store (managers/admins).
+    """
 
     permission_classes = [IsAuthenticated]
+    parser_classes = [MultiPartParser, FormParser, JSONParser]
 
     def get(self, request):
+        include_all = request.query_params.get("include_all") in ("1", "true", "yes")
+        qs = SOPDocument.objects.filter(is_deleted=False)
+        if not (include_all and _user_can_manage_sop_index(request.user)):
+            qs = qs.filter(status="effective")
+
         docs = (
-            SOPDocument.objects.filter(status="effective", is_deleted=False)
-            .annotate(chunk_count=Count("chunks"))
+            qs.annotate(
+                chunk_count=Count("chunks", distinct=True),
+                vector_count=Count("vector_records", distinct=True),
+            )
+            .prefetch_related("vector_records")
             .order_by("document_code", "-version")
         )
         return Response(SOPDocumentListSerializer(docs, many=True).data, status=status.HTTP_200_OK)
 
+    def post(self, request):
+        if not _user_can_manage_sop_index(request.user):
+            return Response(
+                {"detail": "Only administrators, quality managers, or document controllers can manage SOP documents."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        serializer = SOPDocumentWriteSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        uploaded_file = serializer.validated_data.get("file") #type:ignore
+        extra_kwargs = {"created_by": request.user}
+        if uploaded_file:
+            extra_kwargs["sha256_checksum"] = compute_file_sha256(uploaded_file)
+        if serializer.validated_data.get("status") == "effective": #type:ignore
+            extra_kwargs["approved_by"] = request.user
+            extra_kwargs["approved_at"] = timezone.now()
+
+        doc = serializer.save(**extra_kwargs)
+        # Signal auto-indexes/excludes; call explicitly to guarantee fresh status/counts
+        index_sop_document(doc, user=request.user, reason="Registered via SOP Index API") #type:ignore
+        doc.refresh_from_db() #type:ignore
+        return Response(SOPDocumentDetailSerializer(doc).data, status=status.HTTP_201_CREATED)
+
 
 class SOPDocumentDetailView(APIView):
-    """Retrieve metadata and indexed sections of an effective SOP document."""
+    """
+    GET: Retrieve metadata and indexed sections of an effective SOP document.
+    PATCH: Update metadata/content/version/status and automatically reindex or exclude vectors.
+    DELETE: Soft-delete SOP and purge its vectors from the vector store.
+    """
+
+    permission_classes = [IsAuthenticated]
+    parser_classes = [MultiPartParser, FormParser, JSONParser]
+
+    def get(self, request, document_id):
+        qs = SOPDocument.objects.filter(is_deleted=False).prefetch_related("chunks__vector_record", "vector_records")
+        if not _user_can_manage_sop_index(request.user):
+            qs = qs.filter(status="effective")
+        doc = get_object_or_404(qs, id=document_id)
+        return Response(SOPDocumentDetailSerializer(doc).data, status=status.HTTP_200_OK)
+
+    def patch(self, request, document_id):
+        if not _user_can_manage_sop_index(request.user):
+            return Response(
+                {"detail": "Only administrators, quality managers, or document controllers can modify SOP documents."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        doc = get_object_or_404(SOPDocument, id=document_id, is_deleted=False)
+        old_status = doc.status
+        serializer = SOPDocumentWriteSerializer(doc, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+
+        extra_kwargs = {}
+        new_status = serializer.validated_data.get("status", doc.status) #type:ignore
+        if new_status == "effective" and old_status != "effective":
+            extra_kwargs["approved_by"] = request.user
+            extra_kwargs["approved_at"] = timezone.now()
+        if new_status == "withdrawn" and old_status != "withdrawn":
+            extra_kwargs["withdrawn_at"] = timezone.now()
+        uploaded_file = serializer.validated_data.get("file") #type:ignore
+        if uploaded_file:
+            extra_kwargs["sha256_checksum"] = compute_file_sha256(uploaded_file)
+
+        doc = serializer.save(**extra_kwargs)
+        if doc.is_effective_for_indexing(): #type:ignore
+            index_sop_document(
+                doc, #type:ignore
+                user=request.user,
+                force=True,
+                reason="Updated via SOP Index API",
+            )
+        else:
+            remove_document_from_index(
+                doc, #type:ignore
+                user=request.user,
+                reason=doc.withdrawal_reason or f"Status changed from {old_status} to {doc.status}", #type:ignore
+            )
+        doc.refresh_from_db() #type:ignore
+        return Response(SOPDocumentDetailSerializer(doc).data, status=status.HTTP_200_OK)
+
+    def delete(self, request, document_id):
+        if not _user_can_manage_sop_index(request.user):
+            return Response(
+                {"detail": "Only administrators, quality managers, or document controllers can delete SOP documents."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        doc = get_object_or_404(SOPDocument, id=document_id, is_deleted=False)
+        doc.is_deleted = True
+        doc.save(update_fields=["is_deleted", "updated_at"])
+        remove_document_from_index(doc, user=request.user, reason="Soft-deleted via SOP Index API")
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class SOPDocumentReindexView(APIView):
+    """S2-13 / S2-14: Reindex a single SOP document (or purge if non-effective)."""
 
     permission_classes = [IsAuthenticated]
 
-    def get(self, request, document_id):
-        doc = get_object_or_404(
-            SOPDocument.objects.prefetch_related("chunks"),
-            id=document_id,
-            status="effective",
-            is_deleted=False,
+    def post(self, request, document_id):
+        if not _user_can_manage_sop_index(request.user):
+            return Response(
+                {"detail": "Permission denied: SOP index management role required."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        doc = get_object_or_404(SOPDocument, id=document_id)
+        if doc.is_effective_for_indexing():
+            vector_count = index_sop_document(
+                doc,
+                user=request.user,
+                force=True,
+                reason="Manual document reindex requested via API",
+            )
+            doc.refresh_from_db()
+            return Response(
+                {
+                    "document_id": str(doc.id),
+                    "document_code": doc.document_code,
+                    "version": doc.version,
+                    "index_status": doc.index_status,
+                    "vector_count": vector_count,
+                },
+                status=status.HTTP_200_OK,
+            )
+
+        result = remove_document_from_index(
+            doc,
+            user=request.user,
+            reason="Manual purge of non-effective SOP requested via API",
         )
-        return Response(SOPDocumentDetailSerializer(doc).data, status=status.HTTP_200_OK)
+        return Response(result, status=status.HTTP_200_OK)
+
+
+class SOPIndexStatusView(APIView):
+    """A1-02: Vector store status, embedding model info, and recent indexing audit logs."""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        stats = get_vector_store_stats()
+        stats["embedding_backend"] = get_embedding_backend_info()
+        stats["can_manage_index"] = _user_can_manage_sop_index(request.user)
+        return Response(stats, status=status.HTTP_200_OK)
+
+
+class SOPBulkReindexView(APIView):
+    """S2-13 / S2-14: Rebuild the entire SOP vector store and purge non-effective documents."""
+
+    permission_classes = [IsAuthenticated]
+    parser_classes = [JSONParser]
+
+    def post(self, request):
+        if not _user_can_manage_sop_index(request.user):
+            return Response(
+                {"detail": "Permission denied: SOP index management role required."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        force = bool(request.data.get("force", True))
+        document_code = str(request.data.get("document_code", "") or "").strip()
+        result = reindex_all_sops(
+            user=request.user,
+            force=force,
+            document_code=document_code,
+        )
+        return Response(result, status=status.HTTP_200_OK)
