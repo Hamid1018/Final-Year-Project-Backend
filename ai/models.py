@@ -186,3 +186,131 @@ class CAPAAnalysisDraft(models.Model):
     class Meta:
         db_table = "ai_capaanalysisdraft"
         ordering = ["-created_at"]
+
+
+class SOPDocument(models.Model):
+    STATUS_CHOICES = [
+        ("draft", "Draft"),
+        ("effective", "Effective (Approved)"),
+        ("superseded", "Superseded"),
+        ("withdrawn", "Withdrawn"),
+    ]
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    document_code = models.CharField(max_length=60)
+    title = models.CharField(max_length=255)
+    version = models.CharField(max_length=30, default="1.0")
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default="draft")
+    iso17025_clause = models.CharField(max_length=40, blank=True, default="")
+    category = models.CharField(max_length=120, blank=True, default="")
+    owner_role = models.CharField(max_length=120, blank=True, default="")
+    effective_date = models.DateField(null=True, blank=True)
+    review_due_date = models.DateField(null=True, blank=True)
+    file = models.FileField(upload_to="ai_sops/%Y/%m/", null=True, blank=True)
+    raw_content = models.TextField(blank=True, default="")
+    sha256_checksum = models.CharField(max_length=64, blank=True, default="")
+    is_synthetic = models.BooleanField(default=False)
+    is_deleted = models.BooleanField(default=False)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="created_sop_documents",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "ai_sopdocument"
+        ordering = ["document_code", "-version"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["document_code", "version"],
+                name="unique_sop_code_version",
+            )
+        ]
+
+    def __str__(self):
+        return f"{self.document_code} v{self.version} — {self.title}"
+
+
+class SOPChunk(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    document = models.ForeignKey(
+        SOPDocument,
+        on_delete=models.CASCADE,
+        related_name="chunks",
+    )
+    chunk_index = models.PositiveIntegerField()
+    section_number = models.CharField(max_length=40, blank=True, default="")
+    section_title = models.CharField(max_length=255, blank=True, default="")
+    iso17025_clause = models.CharField(max_length=40, blank=True, default="")
+    page_number = models.PositiveIntegerField(default=1)
+    content = models.TextField()
+    token_count = models.PositiveIntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "ai_sopchunk"
+        ordering = ["document", "chunk_index"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["document", "chunk_index"],
+                name="unique_sop_document_chunk_index",
+            )
+        ]
+
+    def __str__(self):
+        section = f"Sec {self.section_number}" if self.section_number else f"Chunk {self.chunk_index}"
+        return f"{self.document.document_code} v{self.document.version} ({section})"
+
+
+class SOPChatSession(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="sop_chat_sessions",
+    )
+    title = models.CharField(max_length=200, default="New SOP Chat")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "ai_sopchatsession"
+        ordering = ["-updated_at"]
+
+    def __str__(self):
+        return f"{self.title} ({self.user_id})" #type:ignore
+
+
+class SOPChatMessage(models.Model):
+    ROLE_CHOICES = [
+        ("user", "User"),
+        ("assistant", "Assistant"),
+    ]
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    session = models.ForeignKey(
+        SOPChatSession,
+        on_delete=models.CASCADE,
+        related_name="messages",
+    )
+    role = models.CharField(max_length=15, choices=ROLE_CHOICES)
+    content = models.TextField()
+    citations = models.JSONField(default=list)
+    has_sufficient_evidence = models.BooleanField(default=True)
+    generation_mode = models.CharField(max_length=30, blank=True, default="")
+    model_used = models.CharField(max_length=120, blank=True, default="")
+    latency_ms = models.PositiveIntegerField(null=True, blank=True)
+    retrieved_chunk_ids = models.JSONField(default=list)
+    metadata = models.JSONField(default=dict)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "ai_sopchatmessage"
+        ordering = ["created_at"]
+
+    def __str__(self):
+        return f"[{self.role}] {self.content[:50]}"

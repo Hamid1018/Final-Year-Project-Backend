@@ -187,6 +187,14 @@ DATABASES = {
 
 FRONTEND_BASE_URL = os.getenv("FRONTEND_BASE_URL", "" )
 
+# ======================
+# SOP AI ASSISTANT (LLM)
+# ======================
+LLM_API_KEY = os.getenv("LLM_API_KEY", "").strip()
+LLM_PROVIDER = os.getenv("LLM_PROVIDER", "").strip().lower()
+LLM_MODEL = os.getenv("LLM_MODEL", "").strip()
+LLM_BASE_URL = os.getenv("LLM_BASE_URL", "").strip()
+
 # DATABASES = {
 #     "default": {
 #         "ENGINE": "django.db.backends.sqlite3",

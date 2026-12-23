@@ -12,8 +12,26 @@ from ai.services.ocr_review import (
     approve_and_commit_ocr_draft,
     review_ocr_extraction_draft,
 )
-from ai.models import CAPAAnalysisDraft, CertificateDocument, OCRExtractionDraft
-from ai.serializers import CAPAAnalysisDraftSerializer, CertificateDocumentSerializer
+from django.db.models import Count
+from ai.models import (
+    CAPAAnalysisDraft,
+    CertificateDocument,
+    OCRExtractionDraft,
+    SOPChatMessage,
+    SOPChatSession,
+    SOPDocument,
+)
+from ai.serializers import (
+    CAPAAnalysisDraftSerializer,
+    CertificateDocumentSerializer,
+    SOPChatMessageSerializer,
+    SOPChatQuestionSerializer,
+    SOPChatSessionSerializer,
+    SOPDocumentDetailSerializer,
+    SOPDocumentListSerializer,
+)
+from ai.services.sop_answer_generator import generate_sop_answer
+from ai.services.sop_retrieval import retrieve_relevant_sop_chunks
 from ai.services.capa_suggestions import (
     apply_fishbone_review,
     approve_capa_draft,
@@ -48,26 +66,26 @@ class CertificateUploadView(APIView):
         )
         serializer.is_valid(raise_exception=True)
 
-        uploaded_file = serializer.validated_data["file"]
-        ext = os.path.splitext(uploaded_file.name)[1].lower()
-        checksum = CertificateDocument.compute_sha256(uploaded_file)
+        uploaded_file = serializer.validated_data["file"] #type:ignore
+        ext = os.path.splitext(uploaded_file.name)[1].lower() #type:ignore
+        checksum = CertificateDocument.compute_sha256(uploaded_file) #type:ignore
 
         doc = serializer.save(
-            original_filename=uploaded_file.name,
+            original_filename=uploaded_file.name, #type:ignore
             file_extension=ext,
-            file_size_bytes=uploaded_file.size,
+            file_size_bytes=uploaded_file.size, #type:ignore
             sha256_checksum=checksum,
             uploaded_by=request.user,
             status="processing",
         )
 
         try:
-            ocr_result = detect_and_recognize_text(doc.file.path, doc.file_extension)
+            ocr_result = detect_and_recognize_text(doc.file.path, doc.file_extension) #type:ignore
             parsed = extract_structured_fields(
                 ocr_result["raw_ocr_blocks"],
                 ocr_result["full_extracted_text"],
-                document_type=doc.document_type,
-            )
+                document_type=doc.document_type, #type:ignore
+            ) 
             OCRExtractionDraft.objects.update_or_create(
                 document=doc,
                 defaults={
@@ -81,17 +99,17 @@ class CertificateUploadView(APIView):
                     "overall_confidence": ocr_result["overall_confidence"],
                 },
             )
-            doc.status = "ready_for_review"
-            doc.save(update_fields=["status", "updated_at"])
+            doc.status = "ready_for_review"  #type:ignore
+            doc.save(update_fields=["status", "updated_at"]) #type:ignore
         except Exception as exc:
-            doc.status = "failed"
-            doc.save(update_fields=["status", "updated_at"])
+            doc.status = "failed"  #type:ignore
+            doc.save(update_fields=["status", "updated_at"]) #type:ignore
             return Response(
                 {"detail": f"OCR processing failed: {str(exc)}"},
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR,
             )
 
-        doc.refresh_from_db()
+        doc.refresh_from_db()  #type:ignore
         return Response(
             CertificateDocumentSerializer(doc, context={"request": request}).data,
             status=status.HTTP_201_CREATED,
@@ -172,7 +190,7 @@ class CAPAClassifyView(APIView):
         )
 
         payload = CAPAAnalysisDraftSerializer(draft).data
-        payload["top_reference_cases"] = prediction["top_reference_cases"]
+        payload["top_reference_cases"] = prediction["top_reference_cases"]  #type:ignore
         return Response(payload, status=status.HTTP_201_CREATED)
 
 
@@ -427,3 +445,152 @@ class CertificateOCRApproveView(APIView):
             CertificateDocumentSerializer(approved_doc, context={"request": request}).data,
             status=status.HTTP_200_OK,
         )
+
+
+SOP_ADVISORY_NOTICE = (
+    "Advisory AI guidance generated from indexed effective SOPs. "
+    "Always verify procedures against the official controlled document before execution."
+)
+
+
+class SOPChatView(APIView):
+    """A1-01 (S2-03, S2-04, S2-05, S2-06): Authenticated SOP Q&A endpoint with citations."""
+
+    permission_classes = [IsAuthenticated]
+    parser_classes = [JSONParser]
+
+    def post(self, request):
+        serializer = SOPChatQuestionSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        question = serializer.validated_data["question"] #type:ignore
+        session_id = serializer.validated_data.get("session_id")  #type:ignore
+        top_k = serializer.validated_data["top_k"]  #type:ignore
+
+        if session_id:
+            session = get_object_or_404(SOPChatSession, id=session_id, user=request.user)
+        else:
+            short_title = question[:72].rstrip() + ("..." if len(question) > 72 else "")  #type:ignore
+            session = SOPChatSession.objects.create(user=request.user, title=short_title)
+
+        history = list(
+            session.messages.order_by("-created_at").values("role", "content")[:4]  #type:ignore
+        )
+        history.reverse()
+
+        user_message = SOPChatMessage.objects.create(
+            session=session,
+            role="user",
+            content=question,
+        )
+
+        retrieved_chunks = retrieve_relevant_sop_chunks(
+            question=question,  #type:ignore
+            user=request.user,
+            top_k=top_k,  #type:ignore
+        )
+        generated = generate_sop_answer(
+            question=question,  #type:ignore
+            retrieved_chunks=retrieved_chunks,
+            history=history,
+        )
+
+        assistant_message = SOPChatMessage.objects.create(
+            session=session,
+            role="assistant",
+            content=generated["answer"],
+            citations=generated["citations"],
+            has_sufficient_evidence=generated["has_sufficient_evidence"],
+            generation_mode=generated["generation_mode"],
+            model_used=generated["model_used"],
+            latency_ms=generated["latency_ms"],
+            retrieved_chunk_ids=generated["retrieved_chunk_ids"],
+            metadata={
+                "provider": generated["provider"],
+                "llm_notice": generated["llm_notice"],
+            },
+        )
+        session.save(update_fields=["updated_at"])
+
+        return Response(
+            {
+                "session_id": str(session.id),
+                "session_title": session.title,
+                "user_message": SOPChatMessageSerializer(user_message).data,
+                "assistant_message": SOPChatMessageSerializer(assistant_message).data,
+                "citations": generated["citations"],
+                "has_sufficient_evidence": generated["has_sufficient_evidence"],
+                "generation_mode": generated["generation_mode"],
+                "model_used": generated["model_used"],
+                "provider": generated["provider"],
+                "llm_notice": generated["llm_notice"],
+                "advisory_notice": SOP_ADVISORY_NOTICE,
+            },
+            status=status.HTTP_201_CREATED,
+        )
+
+
+class SOPChatSessionListView(APIView):
+    """List chat sessions belonging to the authenticated user."""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        sessions = (
+            SOPChatSession.objects.filter(user=request.user)
+            .annotate(message_count=Count("messages"))
+            .order_by("-updated_at")[:30]
+        )
+        return Response(SOPChatSessionSerializer(sessions, many=True).data, status=status.HTTP_200_OK)
+
+
+class SOPChatSessionDetailView(APIView):
+    """Retrieve or delete a single SOP chat session owned by the authenticated user."""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, session_id):
+        session = get_object_or_404(SOPChatSession, id=session_id, user=request.user)
+        messages = session.messages.order_by("created_at")  #type:ignore
+        return Response(
+            {
+                "id": str(session.id),
+                "title": session.title,
+                "messages": SOPChatMessageSerializer(messages, many=True).data,
+            },
+            status=status.HTTP_200_OK,
+        )
+
+    def delete(self, request, session_id):
+        session = get_object_or_404(SOPChatSession, id=session_id, user=request.user)
+        session.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class SOPDocumentListView(APIView):
+    """List indexed effective SOP documents available to the SOP AI Assistant."""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        docs = (
+            SOPDocument.objects.filter(status="effective", is_deleted=False)
+            .annotate(chunk_count=Count("chunks"))
+            .order_by("document_code", "-version")
+        )
+        return Response(SOPDocumentListSerializer(docs, many=True).data, status=status.HTTP_200_OK)
+
+
+class SOPDocumentDetailView(APIView):
+    """Retrieve metadata and indexed sections of an effective SOP document."""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, document_id):
+        doc = get_object_or_404(
+            SOPDocument.objects.prefetch_related("chunks"),
+            id=document_id,
+            status="effective",
+            is_deleted=False,
+        )
+        return Response(SOPDocumentDetailSerializer(doc).data, status=status.HTTP_200_OK)

@@ -1,6 +1,14 @@
 import os
 from rest_framework import serializers
-from ai.models import CAPAAnalysisDraft, CertificateDocument, OCRExtractionDraft
+from ai.models import (
+    CAPAAnalysisDraft,
+    CertificateDocument,
+    OCRExtractionDraft,
+    SOPChatMessage,
+    SOPChatSession,
+    SOPChunk,
+    SOPDocument,
+)
 
 ALLOWED_EXTENSIONS = {".pdf", ".png", ".jpg", ".jpeg", ".tiff"}
 MAX_FILE_SIZE = 15 * 1024 * 1024  # 15 MB
@@ -148,3 +156,128 @@ class CAPAAnalysisDraftSerializer(serializers.ModelSerializer):
 
     def get_approved_by_email(self, obj):
         return obj.approved_by.email if obj.approved_by else None
+
+
+class SOPChatQuestionSerializer(serializers.Serializer):
+    question = serializers.CharField(
+        min_length=2,
+        max_length=1500,
+        trim_whitespace=True,
+        error_messages={
+            "blank": "Please enter an SOP question.",
+            "min_length": "Please enter a slightly longer SOP question (at least 2 characters).",
+            "max_length": "Question must not exceed 1500 characters.",
+        },
+    )
+    session_id = serializers.UUIDField(required=False, allow_null=True)
+    top_k = serializers.IntegerField(required=False, min_value=1, max_value=8, default=4)
+
+
+class SOPChatMessageSerializer(serializers.ModelSerializer):
+    created_at_iso = serializers.DateTimeField(source="created_at", format="%Y-%m-%dT%H:%M:%SZ", read_only=True) #type:ignore
+    llm_notice = serializers.SerializerMethodField()
+    provider = serializers.SerializerMethodField()
+
+    class Meta:
+        model = SOPChatMessage
+        fields = [
+            "id",
+            "role",
+            "content",
+            "citations",
+            "has_sufficient_evidence",
+            "generation_mode",
+            "model_used",
+            "provider",
+            "llm_notice",
+            "latency_ms",
+            "created_at",
+            "created_at_iso",
+        ]
+
+    def get_llm_notice(self, obj):
+        return (obj.metadata or {}).get("llm_notice", "")
+
+    def get_provider(self, obj):
+        return (obj.metadata or {}).get("provider", "")
+
+
+class SOPChatSessionSerializer(serializers.ModelSerializer):
+    message_count = serializers.IntegerField(read_only=True)
+    last_message_preview = serializers.SerializerMethodField()
+    updated_at_iso = serializers.DateTimeField(source="updated_at", format="%Y-%m-%dT%H:%M:%SZ", read_only=True) #type:ignore
+
+    class Meta:
+        model = SOPChatSession
+        fields = [
+            "id",
+            "title",
+            "message_count",
+            "last_message_preview",
+            "created_at",
+            "updated_at",
+            "updated_at_iso",
+        ]
+
+    def get_last_message_preview(self, obj):
+        if hasattr(obj, "_last_msg_content"):
+            return (obj._last_msg_content or "")[:90]
+        last = obj.messages.order_by("-created_at").values_list("content", flat=True).first()
+        return (last or "")[:90]
+
+
+class SOPChunkSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = SOPChunk
+        fields = [
+            "id",
+            "chunk_index",
+            "section_number",
+            "section_title",
+            "iso17025_clause",
+            "page_number",
+            "content",
+        ]
+
+
+class SOPDocumentListSerializer(serializers.ModelSerializer):
+    chunk_count = serializers.IntegerField(read_only=True)
+
+    class Meta:
+        model = SOPDocument
+        fields = [
+            "id",
+            "document_code",
+            "title",
+            "version",
+            "status",
+            "iso17025_clause",
+            "category",
+            "owner_role",
+            "effective_date",
+            "review_due_date",
+            "is_synthetic",
+            "chunk_count",
+        ]
+
+
+class SOPDocumentDetailSerializer(serializers.ModelSerializer):
+    chunks = SOPChunkSerializer(many=True, read_only=True)
+
+    class Meta:
+        model = SOPDocument
+        fields = [
+            "id",
+            "document_code",
+            "title",
+            "version",
+            "status",
+            "iso17025_clause",
+            "category",
+            "owner_role",
+            "effective_date",
+            "review_due_date",
+            "sha256_checksum",
+            "is_synthetic",
+            "chunks",
+        ]

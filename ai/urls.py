@@ -14,6 +14,11 @@ from ai.views import (
     CertificateOCRExtractView,
     CertificateOCRReviewView,
     CertificateUploadView,
+    SOPChatSessionDetailView,
+    SOPChatSessionListView,
+    SOPChatView,
+    SOPDocumentDetailView,
+    SOPDocumentListView,
 )
 
 urlpatterns = [
@@ -31,4 +36,10 @@ urlpatterns = [
     path("capa/drafts/<uuid:analysis_id>/fishbone/review/", CAPAFishboneReviewView.as_view(), name="ai-capa-fishbone-review"),
     path("capa/drafts/<uuid:analysis_id>/suggestions/", CAPASuggestionsView.as_view(), name="ai-capa-suggestions"),
     path("capa/drafts/<uuid:analysis_id>/approve/", CAPADraftApproveView.as_view(), name="ai-capa-approve"),
+    # A1-01: SOP AI Assistant
+    path("sop/chat/", SOPChatView.as_view(), name="ai-sop-chat"),
+    path("sop/sessions/", SOPChatSessionListView.as_view(), name="ai-sop-sessions"),
+    path("sop/sessions/<uuid:session_id>/", SOPChatSessionDetailView.as_view(), name="ai-sop-session-detail"),
+    path("sop/documents/", SOPDocumentListView.as_view(), name="ai-sop-documents"),
+    path("sop/documents/<uuid:document_id>/", SOPDocumentDetailView.as_view(), name="ai-sop-document-detail"),
 ]
