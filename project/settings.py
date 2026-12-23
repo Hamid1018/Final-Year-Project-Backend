@@ -12,7 +12,7 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 
 load_dotenv(BASE_DIR / ".env")
 
-SECRET_KEY = os.environ.get("SECRET_KEY", "")
+SECRET_KEY = os.environ.get("SECRET_KEY", "Ck2BEClhGNChVGp1VuZbfINJX88vd00i9s58HkFoBoGr0XUMFqCAHUwmRdrOoMBR2ro")
 
 DEBUG = False if os.environ.get("DEBUG") == "False" else True
 
@@ -70,8 +70,8 @@ MIDDLEWARE = [
 # ======================
 # GLOBAL CORS (DEBUG TRUE / FALSE BOTH)
 # ======================
-CORS_ALLOW_ALL_ORIGINS = True
-CORS_ALLOW_CREDENTIALS = False
+CORS_ALLOW_ALL_ORIGINS = False
+CORS_ALLOW_CREDENTIALS = True
 
 CORS_ALLOW_HEADERS = [
     "accept",
@@ -93,7 +93,10 @@ CORS_ALLOW_METHODS = [
     "DELETE",
     "OPTIONS",
 ]
-
+CORS_ALLOWED_ORIGINS = [
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+]
 CSRF_TRUSTED_ORIGINS = [
     "http://localhost:5173",
     "http://127.0.0.1:5173",
