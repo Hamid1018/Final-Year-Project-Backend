@@ -30,6 +30,7 @@ from ai.services.sop_extraction import (
     extract_sop_content,
     extract_text_from_sop_file,
 )
+from ai.services.sop_permissions import get_permitted_sop_document_ids
 from ai.services.sop_vector_store import (
     cosine_similarity_scores,
     delete_document_vectors,
@@ -196,6 +197,7 @@ def index_sop_document(
                 document_code=doc.document_code,
                 version=doc.version,
                 status=doc.status,
+                access_level=doc.access_level,
                 effective_date=doc.effective_date,
             )
             return existing_vector_count
@@ -408,6 +410,7 @@ def build_sop_index(force_rebuild: bool = False):
             "title": doc.title,
             "version": doc.version,
             "status": doc.status,
+            "access_level": doc.access_level,
             "category": doc.category,
             "owner_role": doc.owner_role,
             "iso17025_clause": chunk.iso17025_clause or doc.iso17025_clause,
@@ -476,15 +479,38 @@ def _build_excerpt(content: str, query_tokens: set[str], max_len: int = 340) -> 
 def retrieve_relevant_sop_chunks(
     question: str,
     user=None,
+    active_role_id=None,
+    include_obsolete: bool = False,
     top_k: int = DEFAULT_TOP_K,
     min_score: float = MIN_LEXICAL_SCORE,
 ) -> list[dict]:
     """
-    Hybrid dense vector (SOPVectorRecord) + lexical TF-IDF retrieval over effective SOPs.
-    `user` is kept as an explicit extension point for A1-03 permission filtering.
+    Hybrid dense vector (SOPVectorRecord) + lexical TF-IDF retrieval over permitted SOPs.
+    S2-18..S2-20: Enforces role-based document permissions BEFORE vector search so
+    restricted, confidential, and obsolete records are excluded prior to scoring.
     """
-    _ = user
     records, idf = build_sop_index()
+    if not records:
+        return []
+
+    if user is not None:
+        permitted_ids = {
+            str(doc_id)
+            for doc_id in get_permitted_sop_document_ids(
+                user,
+                active_role_id=active_role_id,
+                include_obsolete=include_obsolete,
+            )
+        }
+        records = [rec for rec in records if rec["document_id"] in permitted_ids]
+    else:
+        # Safe default when called without a user context: standard effective SOPs only
+        records = [
+            rec
+            for rec in records
+            if rec.get("status") == "effective" and rec.get("access_level", "standard") == "standard"
+        ]
+
     if not records:
         return []
 
@@ -577,6 +603,7 @@ def retrieve_relevant_sop_chunks(
             "title": rec["title"],
             "version": rec["version"],
             "status": rec["status"],
+            "access_level": rec.get("access_level", "standard"),
             "category": rec["category"],
             "owner_role": rec["owner_role"],
             "iso17025_clause": rec["iso17025_clause"],

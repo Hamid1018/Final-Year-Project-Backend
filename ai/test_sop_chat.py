@@ -91,21 +91,21 @@ class SOPAssistantAPITests(TestCase):
 
     def test_unauthenticated_requests_are_rejected(self):
         self.assertEqual(
-            self.client_anon.post("/api/ai/sop/chat/", {"question": "overdue calibration"}, format="json").status_code,
+            self.client_anon.post("/api/ai/sop/chat/", {"question": "overdue calibration"}, format="json").status_code, #type:ignore
             status.HTTP_401_UNAUTHORIZED,
         )
         self.assertEqual(
-            self.client_anon.get("/api/ai/sop/sessions/").status_code,
+            self.client_anon.get("/api/ai/sop/sessions/").status_code, #type:ignore
             status.HTTP_401_UNAUTHORIZED,
         )
         self.assertEqual(
-            self.client_anon.get("/api/ai/sop/documents/").status_code,
+            self.client_anon.get("/api/ai/sop/documents/").status_code, #type:ignore
             status.HTTP_401_UNAUTHORIZED,
         )
 
     def test_blank_question_returns_400(self):
         resp = self.client_a.post("/api/ai/sop/chat/", {"question": "   "}, format="json")
-        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST) #type:ignore
 
     @override_settings(LLM_API_KEY="", LLM_PROVIDER="", LLM_MODEL="", LLM_BASE_URL="")
     def test_authenticated_chat_returns_citations_and_persists_session(self):
@@ -114,8 +114,8 @@ class SOPAssistantAPITests(TestCase):
             {"question": "What should I do if an instrument calibration is overdue?"},
             format="json",
         )
-        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
-        data = resp.data
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED) #type:ignore
+        data = resp.data #type:ignore
 
         self.assertTrue(data["has_sufficient_evidence"])
         self.assertEqual(data["generation_mode"], "extractive_fallback")
@@ -149,10 +149,10 @@ class SOPAssistantAPITests(TestCase):
             {"question": "What is the cafeteria biryani menu price on Friday?"},
             format="json",
         )
-        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
-        self.assertFalse(resp.data["has_sufficient_evidence"])
-        self.assertEqual(resp.data["generation_mode"], "no_evidence")
-        self.assertEqual(resp.data["citations"], [])
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED) #type:ignore
+        self.assertFalse(resp.data["has_sufficient_evidence"]) #type:ignore
+        self.assertEqual(resp.data["generation_mode"], "no_evidence") #type:ignore
+        self.assertEqual(resp.data["citations"], []) #type:ignore
 
     @override_settings(LLM_API_KEY="AIzaTestDummyKey123", LLM_PROVIDER="", LLM_MODEL="", LLM_BASE_URL="")
     @patch("ai.services.sop_answer_generator.requests.post")
@@ -182,11 +182,11 @@ class SOPAssistantAPITests(TestCase):
             {"question": "How do I lock out an overdue calibrated instrument?"},
             format="json",
         )
-        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
-        self.assertEqual(resp.data["generation_mode"], "llm")
-        self.assertEqual(resp.data["provider"], "gemini")
-        self.assertEqual(resp.data["citations"][0]["citation_label"], "S1")
-        self.assertTrue(resp.data["citations"][0]["referenced_in_answer"])
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED) #type:ignore
+        self.assertEqual(resp.data["generation_mode"], "llm") #type:ignore
+        self.assertEqual(resp.data["provider"], "gemini") #type:ignore
+        self.assertEqual(resp.data["citations"][0]["citation_label"], "S1") #type:ignore
+        self.assertTrue(resp.data["citations"][0]["referenced_in_answer"]) #type:ignore
 
         called_url = mock_post.call_args.args[0]
         called_headers = mock_post.call_args.kwargs["headers"]
@@ -203,10 +203,10 @@ class SOPAssistantAPITests(TestCase):
             {"question": "What should I do if an instrument calibration is overdue?"},
             format="json",
         )
-        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
-        self.assertEqual(resp.data["generation_mode"], "extractive_fallback")
-        self.assertIn("could not be reached", resp.data["llm_notice"])
-        self.assertNotIn("sk-test-dummy-key", str(resp.data))
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED) #type:ignore
+        self.assertEqual(resp.data["generation_mode"], "extractive_fallback") #type:ignore
+        self.assertIn("could not be reached", resp.data["llm_notice"]) #type:ignore
+        self.assertNotIn("sk-test-dummy-key", str(resp.data)) #type:ignore
 
     @override_settings(LLM_API_KEY="", LLM_PROVIDER="", LLM_MODEL="", LLM_BASE_URL="")
     def test_session_history_and_user_isolation(self):
@@ -215,7 +215,7 @@ class SOPAssistantAPITests(TestCase):
             {"question": "What happens when calibration is overdue?"},
             format="json",
         )
-        session_id = first.data["session_id"]
+        session_id = first.data["session_id"] #type:ignore
 
         # Follow-up in same session works for owner
         second = self.client_a.post(
@@ -223,43 +223,43 @@ class SOPAssistantAPITests(TestCase):
             {"question": "Which clause covers calibration scheduling?", "session_id": session_id},
             format="json",
         )
-        self.assertEqual(second.status_code, status.HTTP_201_CREATED)
-        self.assertEqual(second.data["session_id"], session_id)
+        self.assertEqual(second.status_code, status.HTTP_201_CREATED) #type:ignore
+        self.assertEqual(second.data["session_id"], session_id) #type:ignore
         self.assertEqual(SOPChatMessage.objects.filter(session_id=session_id).count(), 4)
 
         # Other user cannot list, read, post to, or delete user A's session
-        self.assertEqual(self.client_b.get("/api/ai/sop/sessions/").data, [])
-        self.assertEqual(self.client_b.get(f"/api/ai/sop/sessions/{session_id}/").status_code, status.HTTP_404_NOT_FOUND)
+        self.assertEqual(self.client_b.get("/api/ai/sop/sessions/").data, []) #type:ignore
+        self.assertEqual(self.client_b.get(f"/api/ai/sop/sessions/{session_id}/").status_code, status.HTTP_404_NOT_FOUND) #type:ignore
         self.assertEqual(
             self.client_b.post(
                 "/api/ai/sop/chat/",
                 {"question": "Hi", "session_id": session_id},
                 format="json",
-            ).status_code,
+            ).status_code, #type:ignore
             status.HTTP_404_NOT_FOUND,
         )
-        self.assertEqual(self.client_b.delete(f"/api/ai/sop/sessions/{session_id}/").status_code, status.HTTP_404_NOT_FOUND)
+        self.assertEqual(self.client_b.delete(f"/api/ai/sop/sessions/{session_id}/").status_code, status.HTTP_404_NOT_FOUND) #type:ignore
 
         # Owner can delete
-        self.assertEqual(self.client_a.delete(f"/api/ai/sop/sessions/{session_id}/").status_code, status.HTTP_204_NO_CONTENT)
+        self.assertEqual(self.client_a.delete(f"/api/ai/sop/sessions/{session_id}/").status_code, status.HTTP_204_NO_CONTENT) #type:ignore
         self.assertFalse(SOPChatSession.objects.filter(id=session_id).exists())
 
     def test_document_list_and_detail_expose_only_effective_sops(self):
         list_resp = self.client_a.get("/api/ai/sop/documents/")
-        self.assertEqual(list_resp.status_code, status.HTTP_200_OK)
-        self.assertEqual(len(list_resp.data), 1)
-        self.assertEqual(list_resp.data[0]["document_code"], "SOP-CAL-001")
-        self.assertEqual(list_resp.data[0]["version"], "2.1")
+        self.assertEqual(list_resp.status_code, status.HTTP_200_OK) #type:ignore
+        self.assertEqual(len(list_resp.data), 1) #type:ignore
+        self.assertEqual(list_resp.data[0]["document_code"], "SOP-CAL-001") #type:ignore
+        self.assertEqual(list_resp.data[0]["version"], "2.1") #type:ignore
 
-        # Superseded and draft detail endpoints return 404
+        # Superseded returns 403 (unauthorized obsolete SOP) and draft returns 404
         self.assertEqual(
-            self.client_a.get(f"/api/ai/sop/documents/{self.superseded_cal.id}/").status_code,
-            status.HTTP_404_NOT_FOUND,
+            self.client_a.get(f"/api/ai/sop/documents/{self.superseded_cal.id}/").status_code, #type:ignore
+            status.HTTP_403_FORBIDDEN,
         )
         self.assertEqual(
-            self.client_a.get(f"/api/ai/sop/documents/{self.draft_env.id}/").status_code,
+            self.client_a.get(f"/api/ai/sop/documents/{self.draft_env.id}/").status_code, #type:ignore
             status.HTTP_404_NOT_FOUND,
         )
         detail = self.client_a.get(f"/api/ai/sop/documents/{self.effective_cal.id}/")
-        self.assertEqual(detail.status_code, status.HTTP_200_OK)
-        self.assertGreaterEqual(len(detail.data["chunks"]), 2)
+        self.assertEqual(detail.status_code, status.HTTP_200_OK) #type:ignore
+        self.assertGreaterEqual(len(detail.data["chunks"]), 2) #type:ignore

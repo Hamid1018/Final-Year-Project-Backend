@@ -201,6 +201,11 @@ class SOPDocument(models.Model):
         ("excluded", "Excluded (Non-Effective)"),
         ("failed", "Indexing Failed"),
     ]
+    ACCESS_LEVEL_CHOICES = [
+        ("standard", "Standard (All Authenticated Staff)"),
+        ("restricted", "Restricted (Authorized Roles Only)"),
+        ("confidential", "Confidential (QA / Management / Document Control)"),
+    ]
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     document_code = models.CharField(max_length=60)
@@ -217,6 +222,20 @@ class SOPDocument(models.Model):
     sha256_checksum = models.CharField(max_length=64, blank=True, default="")
     is_synthetic = models.BooleanField(default=False)
     is_deleted = models.BooleanField(default=False)
+
+    # A1-03: Document access control & role-based retrieval restrictions
+    access_level = models.CharField(
+        max_length=20,
+        choices=ACCESS_LEVEL_CHOICES,
+        default="standard",
+        db_index=True,
+    )
+    allowed_roles = models.ManyToManyField(
+        "app.Role",
+        blank=True,
+        related_name="accessible_sop_documents",
+    )
+    allowed_role_names = models.JSONField(default=list, blank=True)
 
     # A1-02: Approval, withdrawal, and vector index lifecycle metadata
     approved_by = models.ForeignKey(
@@ -313,6 +332,7 @@ class SOPVectorRecord(models.Model):
     document_code = models.CharField(max_length=60, db_index=True)
     version = models.CharField(max_length=30, db_index=True)
     status = models.CharField(max_length=20, db_index=True, default="effective")
+    access_level = models.CharField(max_length=20, db_index=True, default="standard")
     effective_date = models.DateField(null=True, blank=True)
     iso17025_clause = models.CharField(max_length=40, blank=True, default="", db_index=True)
     section_number = models.CharField(max_length=40, blank=True, default="")

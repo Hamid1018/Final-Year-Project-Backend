@@ -30,6 +30,7 @@ def upsert_document_vectors(
                 document_code=doc.document_code,
                 version=doc.version,
                 status=doc.status,
+                access_level=doc.access_level,
                 effective_date=doc.effective_date,
                 iso17025_clause=chunk.iso17025_clause or doc.iso17025_clause,
                 section_number=chunk.section_number,
@@ -54,8 +55,8 @@ def delete_document_vectors(doc: SOPDocument) -> int:
     return deleted_count
 
 
-def load_active_vector_records(embedding_model: str | None = None):
-    """Loads active vectors strictly belonging to effective, non-deleted SOP documents."""
+def load_active_vector_records(embedding_model: str | None = None, permitted_doc_ids=None):
+    """Loads active vectors strictly belonging to permitted, effective, non-deleted SOP documents."""
     qs = (
         SOPVectorRecord.objects.filter(
             status="effective",
@@ -65,6 +66,8 @@ def load_active_vector_records(embedding_model: str | None = None):
         .select_related("document", "chunk")
         .order_by("document_code", "chunk_index")
     )
+    if permitted_doc_ids is not None:
+        qs = qs.filter(document_id__in=permitted_doc_ids)
     if embedding_model:
         qs = qs.filter(embedding_model=embedding_model)
     return list(qs)
@@ -155,6 +158,11 @@ def get_vector_store_stats(recent_log_limit: int = 15) -> dict:
         .values_list("status")
         .annotate(c=Count("id"))
     )
+    access_counts = dict(
+        SOPDocument.objects.filter(is_deleted=False, status="effective")
+        .values_list("access_level")
+        .annotate(c=Count("id"))
+    )
     deleted_count = SOPDocument.objects.filter(is_deleted=True).count()
     stale_non_effective_vectors = SOPVectorRecord.objects.exclude(
         document__status="effective",
@@ -183,6 +191,11 @@ def get_vector_store_stats(recent_log_limit: int = 15) -> dict:
             "superseded": status_counts.get("superseded", 0),
             "withdrawn": status_counts.get("withdrawn", 0),
             "deleted": deleted_count,
+        },
+        "effective_by_access_level": {
+            "standard": access_counts.get("standard", 0),
+            "restricted": access_counts.get("restricted", 0),
+            "confidential": access_counts.get("confidential", 0),
         },
         "effective_count": len(inventory["effective_sops"]),
         "needs_indexing_count": len(inventory["needs_indexing"]),

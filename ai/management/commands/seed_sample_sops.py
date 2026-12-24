@@ -150,6 +150,7 @@ LEGACY TEST RECORD — superseded by v2.1. Old policy allowed manual spreadsheet
         "version": "0.9",
         "title": "Environmental Monitoring Draft Procedure",
         "status": "draft",
+        "access_level": "standard",
         "iso17025_clause": "6.3",
         "category": "Facilities & Environment",
         "owner_role": "Facility Manager",
@@ -157,6 +158,45 @@ LEGACY TEST RECORD — superseded by v2.1. Old policy allowed manual spreadsheet
         "review_due_date": None,
         "raw_content": """1.1 Unapproved Draft
 UNAPPROVED DRAFT — do not distribute or follow in routine laboratory work. Draft notes for future automated IoT sensor thresholds.""",
+    },
+    {
+        "document_code": "SOP-AUD-008",
+        "version": "1.0",
+        "title": "Internal Audit Findings, Impartiality & Management Review",
+        "status": "effective",
+        "access_level": "confidential",
+        "allowed_role_names": ["Quality Manager", "Document Controller", "Lab Admin", "Admin1"],
+        "iso17025_clause": "8.8",
+        "category": "Audit & Governance",
+        "owner_role": "Quality Manager",
+        "effective_date": date(2026, 3, 15),
+        "review_due_date": date(2027, 3, 15),
+        "raw_content": """1.1 Confidential Internal Audit Protocol
+This controlled procedure is restricted to Quality Managers, Document Controllers, Internal Auditors, and System Administrators under ISO/IEC 17025 Clause 8.8 and Clause 4.1 (Impartiality).
+
+2.1 Escalating Impartiality Threats and Audit Nonconformities
+When an internal audit uncovers commercial pressure, conflict of interest, or systemic falsification risk, record the finding in the confidential audit log, assign an independent reviewer with no operational stake in the tested batch, and initiate a Critical CAPA within 24 hours.
+
+3.1 Management Review Evidence Pack
+Before annual Management Review, compile audit closure rates, proficiency testing z-score trends, customer complaints, and hash-chained audit trail integrity reports for executive sign-off.""",
+    },
+    {
+        "document_code": "SOP-SEC-009",
+        "version": "1.0",
+        "title": "Sample Tampering, Data Integrity & Access Escalation",
+        "status": "effective",
+        "access_level": "restricted",
+        "allowed_role_names": ["Quality Manager", "Technical Manager", "Lab Admin", "Admin1"],
+        "iso17025_clause": "4.2",
+        "category": "Security & Data Integrity",
+        "owner_role": "Technical Manager",
+        "effective_date": date(2026, 3, 20),
+        "review_due_date": date(2027, 3, 20),
+        "raw_content": """1.1 Restricted Data Integrity & Confidentiality Controls
+Under ISO/IEC 17025 Clause 4.2 and ALCOA+ principles, suspected sample tampering, unauthorized audit-log modification, or client data leakage must be escalated immediately to the Technical Manager and Quality Manager.
+
+2.1 Account Lockout and Forensic Preservation
+Preserve the original electronic record, freeze user write access on affected batches, export hash-chained Activity logs, and document the breach assessment before notifying the client.""",
     },
 ]
 
@@ -173,6 +213,8 @@ class Command(BaseCommand):
             defaults = {
                 "title": item["title"],
                 "status": item["status"],
+                "access_level": item.get("access_level", "standard"),
+                "allowed_role_names": item.get("allowed_role_names", []),
                 "iso17025_clause": item["iso17025_clause"],
                 "category": item["category"],
                 "owner_role": item["owner_role"],

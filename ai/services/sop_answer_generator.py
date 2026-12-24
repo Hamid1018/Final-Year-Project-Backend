@@ -228,6 +228,8 @@ def _format_citations(chunks: list[dict], answer_text: str) -> list[dict]:
             "document_code": chunk["document_code"],
             "title": chunk["title"],
             "version": chunk["version"],
+            "status": chunk.get("status", "effective"),
+            "access_level": chunk.get("access_level", "standard"),
             "effective_date": chunk["effective_date"],
             "review_due_date": chunk["review_due_date"],
             "iso17025_clause": chunk["iso17025_clause"],

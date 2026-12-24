@@ -35,6 +35,11 @@ from ai.serializers import (
 from ai.services.sop_answer_generator import generate_sop_answer
 from ai.services.sop_embeddings import get_embedding_backend_info
 from ai.services.sop_extraction import compute_file_sha256
+from ai.services.sop_permissions import (
+    can_user_access_obsolete_sops,
+    can_user_access_sop,
+    get_user_sop_access_summary,
+)
 from ai.services.sop_retrieval import (
     get_vector_store_stats,
     index_sop_document,
@@ -476,6 +481,8 @@ class SOPChatView(APIView):
         question = serializer.validated_data["question"] #type:ignore
         session_id = serializer.validated_data.get("session_id")  #type:ignore
         top_k = serializer.validated_data["top_k"]  #type:ignore
+        include_obsolete = serializer.validated_data.get("include_obsolete", False)  #type:ignore
+        active_role_id = request.headers.get("X-ROLE-ID")
 
         if session_id:
             session = get_object_or_404(SOPChatSession, id=session_id, user=request.user)
@@ -497,6 +504,8 @@ class SOPChatView(APIView):
         retrieved_chunks = retrieve_relevant_sop_chunks(
             question=question,  #type:ignore
             user=request.user,
+            active_role_id=active_role_id,
+            include_obsolete=include_obsolete,
             top_k=top_k,  #type:ignore
         )
         generated = generate_sop_answer(
@@ -602,19 +611,39 @@ class SOPDocumentListView(APIView):
     parser_classes = [MultiPartParser, FormParser, JSONParser]
 
     def get(self, request):
+        active_role_id = request.headers.get("X-ROLE-ID")
         include_all = request.query_params.get("include_all") in ("1", "true", "yes")
-        qs = SOPDocument.objects.filter(is_deleted=False)
-        if not (include_all and _user_can_manage_sop_index(request.user)):
-            qs = qs.filter(status="effective")
+        include_obsolete = request.query_params.get("include_obsolete") in ("1", "true", "yes")
+        can_manage = _user_can_manage_sop_index(request.user)
+        allow_obsolete = bool(
+            (include_all and can_manage)
+            or (include_obsolete and can_user_access_obsolete_sops(request.user, active_role_id=active_role_id))
+        )
 
-        docs = (
+        qs = SOPDocument.objects.filter(is_deleted=False)
+        if not (include_all and can_manage):
+            allowed_statuses = ["effective", "superseded", "withdrawn"] if allow_obsolete else ["effective"]
+            qs = qs.filter(status__in=allowed_statuses)
+
+        docs = list(
             qs.annotate(
                 chunk_count=Count("chunks", distinct=True),
                 vector_count=Count("vector_records", distinct=True),
             )
-            .prefetch_related("vector_records")
+            .prefetch_related("vector_records", "allowed_roles")
             .order_by("document_code", "-version")
         )
+        if not (include_all and can_manage):
+            docs = [
+                doc
+                for doc in docs
+                if can_user_access_sop(
+                    request.user,
+                    doc,
+                    active_role_id=active_role_id,
+                    allow_obsolete=allow_obsolete,
+                )
+            ]
         return Response(SOPDocumentListSerializer(docs, many=True).data, status=status.HTTP_200_OK)
 
     def post(self, request):
@@ -653,10 +682,28 @@ class SOPDocumentDetailView(APIView):
     parser_classes = [MultiPartParser, FormParser, JSONParser]
 
     def get(self, request, document_id):
-        qs = SOPDocument.objects.filter(is_deleted=False).prefetch_related("chunks__vector_record", "vector_records")
-        if not _user_can_manage_sop_index(request.user):
-            qs = qs.filter(status="effective")
-        doc = get_object_or_404(qs, id=document_id)
+        active_role_id = request.headers.get("X-ROLE-ID")
+        doc = get_object_or_404(
+            SOPDocument.objects.prefetch_related("chunks__vector_record", "vector_records", "allowed_roles"),
+            id=document_id,
+            is_deleted=False,
+        )
+        if doc.status == "draft" and not _user_can_manage_sop_index(request.user):
+            return Response({"detail": "No SOPDocument matches the given query."}, status=status.HTTP_404_NOT_FOUND)
+
+        allow_obsolete = doc.status in ("superseded", "withdrawn") and can_user_access_obsolete_sops(
+            request.user, active_role_id=active_role_id
+        )
+        if not can_user_access_sop(
+            request.user,
+            doc,
+            active_role_id=active_role_id,
+            allow_obsolete=allow_obsolete,
+        ) and not _user_can_manage_sop_index(request.user):
+            return Response(
+                {"detail": "You do not have permission to view this restricted or obsolete SOP document."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
         return Response(SOPDocumentDetailSerializer(doc).data, status=status.HTTP_200_OK)
 
     def patch(self, request, document_id):
@@ -759,9 +806,13 @@ class SOPIndexStatusView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
+        active_role_id = request.headers.get("X-ROLE-ID")
         stats = get_vector_store_stats()
         stats["embedding_backend"] = get_embedding_backend_info()
         stats["can_manage_index"] = _user_can_manage_sop_index(request.user)
+        stats["access_summary"] = get_user_sop_access_summary(
+            request.user, active_role_id=active_role_id
+        )
         return Response(stats, status=status.HTTP_200_OK)
 
 

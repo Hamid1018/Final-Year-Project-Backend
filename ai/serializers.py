@@ -171,6 +171,7 @@ class SOPChatQuestionSerializer(serializers.Serializer):
     )
     session_id = serializers.UUIDField(required=False, allow_null=True)
     top_k = serializers.IntegerField(required=False, min_value=1, max_value=8, default=4)
+    include_obsolete = serializers.BooleanField(required=False, default=False)
 
 
 class SOPChatMessageSerializer(serializers.ModelSerializer):
@@ -269,6 +270,8 @@ class SOPDocumentListSerializer(serializers.ModelSerializer):
             "title",
             "version",
             "status",
+            "access_level",
+            "allowed_role_names",
             "iso17025_clause",
             "category",
             "owner_role",
@@ -301,6 +304,9 @@ class SOPDocumentDetailSerializer(serializers.ModelSerializer):
             "title",
             "version",
             "status",
+            "access_level",
+            "allowed_roles",
+            "allowed_role_names",
             "iso17025_clause",
             "category",
             "owner_role",
@@ -335,6 +341,9 @@ class SOPDocumentWriteSerializer(serializers.ModelSerializer):
             "title",
             "version",
             "status",
+            "access_level",
+            "allowed_roles",
+            "allowed_role_names",
             "iso17025_clause",
             "category",
             "owner_role",

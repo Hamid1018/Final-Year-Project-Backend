@@ -16,6 +16,7 @@ class SOPDocumentAdmin(admin.ModelAdmin):
         "version",
         "title",
         "status",
+        "access_level",
         "index_status",
         "indexed_version",
         "iso17025_clause",
@@ -23,7 +24,7 @@ class SOPDocumentAdmin(admin.ModelAdmin):
         "last_indexed_at",
         "is_synthetic",
     )
-    list_filter = ("status", "index_status", "category", "is_synthetic", "is_deleted")
+    list_filter = ("status", "access_level", "index_status", "category", "is_synthetic", "is_deleted")
     search_fields = ("document_code", "title", "iso17025_clause")
 
 
@@ -39,13 +40,14 @@ class SOPVectorRecordAdmin(admin.ModelAdmin):
         "document_code",
         "version",
         "status",
+        "access_level",
         "section_number",
         "iso17025_clause",
         "embedding_model",
         "embedding_dim",
         "indexed_at",
     )
-    list_filter = ("status", "embedding_model")
+    list_filter = ("status", "access_level", "embedding_model")
     search_fields = ("document_code", "section_title", "iso17025_clause")
 
 
