@@ -4,25 +4,33 @@ import time
 import requests
 from django.conf import settings
 
+from ai.services.sop_evidence import assess_evidence_sufficiency
 from ai.services.sop_retrieval import _tokenize
 
 SYSTEM_PROMPT = (
-    "You are the piLIMS ISO/IEC 17025 SOP Assistant helping laboratory analysts find "
-    "procedures from approved, effective Standard Operating Procedures (SOPs).\n\n"
-    "Strict rules:\n"
+    "You are the piLIMS ISO/IEC 17025 SOP Assistant helping laboratory analysts and technicians "
+    "find procedures from approved, effective Standard Operating Procedures (SOPs).\n\n"
+    "Strict grounding & refusal rules:\n"
     "1. Answer ONLY using facts explicitly stated in the provided SOP excerpts.\n"
-    "2. Cite supporting excerpts inline using square brackets matching their labels, e.g. [S1], [S2].\n"
-    "3. Do NOT invent steps, tolerances, deadlines, document numbers, versions, or clauses.\n"
-    "4. If the excerpts only partially answer the question, state clearly what is covered and what is missing.\n"
-    "5. Write concisely in plain laboratory language using short paragraphs or bullet points.\n"
-    "6. Keep in mind your answer is advisory only — the analyst must follow the official controlled SOP."
+    "2. Do NOT invent steps, tolerances, limits, deadlines, document numbers, versions, or clauses.\n"
+    "3. If the provided SOP excerpts do NOT contain sufficient information to answer the question, "
+    "start your response with the exact tag [INSUFFICIENT_EVIDENCE] followed by one short sentence "
+    "explaining what information is missing from the indexed SOPs.\n"
+    "4. If the question is ambiguous or the excerpts only partially cover it, start your response "
+    "with the exact tag [CLARIFICATION_NEEDED] and ask one concise clarifying question referencing "
+    "only the SOP documents/sections provided.\n"
+    "5. For every supported answer, explicitly identify the supporting document name/code, version, "
+    "and ISO/IEC 17025 clause or section number (e.g., SOP-CAL-001 v2.1, Section 4.2, Clause 6.4) "
+    "alongside inline markers [S1], [S2].\n"
+    "6. Write concisely in plain laboratory language using short paragraphs or bullet points.\n"
+    "7. Your answer is advisory only — the technician must verify against the official controlled SOP."
 )
 
 NO_EVIDENCE_MESSAGE = (
-    "I could not find sufficient information in the currently indexed effective SOP documents "
-    "to answer that question reliably. Please verify directly against the official controlled "
-    "SOP register or rephrase your question with a relevant topic, SOP code (for example, "
-    "SOP-CAL-001), or ISO/IEC 17025 clause number."
+    "I cannot answer that reliably because there is insufficient evidence in the currently "
+    "indexed effective SOP documents you are authorized to access. No instructions were generated "
+    "to avoid guessing. Please verify against the official controlled SOP register or rephrase "
+    "with a specific SOP code (for example, SOP-CAL-001), section, or ISO/IEC 17025 clause."
 )
 
 _PROVIDER_DEFAULTS = {
@@ -49,6 +57,8 @@ _PROVIDER_DEFAULTS = {
 }
 
 _CITATION_REF_RE = re.compile(r"\[S(\d+)\]")
+_INSUFFICIENT_TAG_RE = re.compile(r"^\s*\[INSUFFICIENT_EVIDENCE\]\s*", re.IGNORECASE)
+_CLARIFICATION_TAG_RE = re.compile(r"^\s*\[CLARIFICATION_NEEDED\]\s*", re.IGNORECASE)
 
 
 def _get_setting_or_env(name: str) -> str:
@@ -248,6 +258,32 @@ def _format_citations(chunks: list[dict], answer_text: str) -> list[dict]:
     return citations
 
 
+def _build_clarification_message(assessment: dict) -> str:
+    options = assessment.get("clarification_options") or []
+    if not options:
+        return (
+            "Your question needs a bit more context before I can cite a specific SOP procedure. "
+            "Please specify the SOP code, laboratory activity, or ISO/IEC 17025 clause."
+        )
+    lines = [
+        "I found multiple or partially matching effective SOP sections, so I need clarification before giving procedural steps:"
+    ]
+    for opt in options:
+        lines.append(f"- **{opt['label']}** — {opt['title']}")
+    lines.append("\nSelect one of the topics below or specify which procedure you mean.")
+    return "\n".join(lines)
+
+
+def _format_provenance_line(chunk: dict) -> str:
+    sec_label = (
+        f"Section {chunk['section_number']} ({chunk['section_title']})"
+        if chunk.get("section_number")
+        else (chunk.get("section_title") or "General")
+    )
+    clause_label = f", Clause {chunk['iso17025_clause']}" if chunk.get("iso17025_clause") else ""
+    return f"{chunk['document_code']} ({chunk['title']}) v{chunk['version']} — {sec_label}{clause_label}"
+
+
 def _build_extractive_fallback(question: str, chunks: list[dict]) -> str:
     q_tokens = set(_tokenize(question))
     bullets = []
@@ -267,13 +303,8 @@ def _build_extractive_fallback(question: str, chunks: list[dict]) -> str:
         summary = " ".join(selected_lines).strip()
         if len(summary) > 360:
             summary = summary[:357].rstrip() + "..."
-        sec_label = (
-            f"Section {chunk['section_number']} ({chunk['section_title']})"
-            if chunk["section_number"]
-            else chunk["section_title"]
-        )
         bullets.append(
-            f"- **{chunk['document_code']} v{chunk['version']} — {sec_label}**: "
+            f"- **{_format_provenance_line(chunk)}**: "
             f"{summary} [{chunk['citation_label']}]"
         )
 
@@ -286,12 +317,21 @@ def generate_sop_answer(
     history: list[dict] | None = None,
 ) -> dict:
     start_ts = time.perf_counter()
+    assessment = assess_evidence_sufficiency(question, retrieved_chunks)
 
-    if not retrieved_chunks:
+    if assessment["status"] == "insufficient":
         return {
             "answer": NO_EVIDENCE_MESSAGE,
             "citations": [],
             "has_sufficient_evidence": False,
+            "needs_clarification": False,
+            "clarification_options": [],
+            "evidence_assessment": {
+                "status": "insufficient",
+                "reason": assessment["reason"],
+                "top_relevance": assessment["top_relevance"],
+                "query_coverage": assessment["query_coverage"],
+            },
             "generation_mode": "no_evidence",
             "model_used": "",
             "provider": "",
@@ -300,8 +340,32 @@ def generate_sop_answer(
             "latency_ms": int((time.perf_counter() - start_ts) * 1000),
         }
 
+    if assessment["status"] == "clarification_needed":
+        candidate_chunks = assessment["filtered_chunks"]
+        citations = _format_citations(candidate_chunks, "")
+        return {
+            "answer": _build_clarification_message(assessment),
+            "citations": citations,
+            "has_sufficient_evidence": False,
+            "needs_clarification": True,
+            "clarification_options": assessment["clarification_options"],
+            "evidence_assessment": {
+                "status": "clarification_needed",
+                "reason": assessment["reason"],
+                "top_relevance": assessment["top_relevance"],
+                "query_coverage": assessment["query_coverage"],
+            },
+            "generation_mode": "clarification",
+            "model_used": "",
+            "provider": "",
+            "llm_notice": "",
+            "retrieved_chunk_ids": [c["chunk_id"] for c in candidate_chunks],
+            "latency_ms": int((time.perf_counter() - start_ts) * 1000),
+        }
+
+    usable_chunks = assessment["filtered_chunks"]
     cfg = _get_llm_config()
-    retrieved_ids = [chunk["chunk_id"] for chunk in retrieved_chunks]
+    retrieved_ids = [chunk["chunk_id"] for chunk in usable_chunks]
     llm_notice = ""
     answer_text = ""
     generation_mode = "extractive_fallback"
@@ -309,7 +373,7 @@ def generate_sop_answer(
     provider_used = "local"
 
     if cfg["api_key"]:
-        user_prompt = _build_user_prompt(question, retrieved_chunks, history=history)
+        user_prompt = _build_user_prompt(question, usable_chunks, history=history)
         try:
             answer_text = _invoke_llm(cfg, user_prompt)
             generation_mode = "llm"
@@ -332,14 +396,81 @@ def generate_sop_answer(
             "from matching effective SOPs."
         )
 
-    if not answer_text:
-        answer_text = _build_extractive_fallback(question, retrieved_chunks)
+    # Handle explicit LLM refusal or clarification tags (S2-24)
+    if answer_text and _INSUFFICIENT_TAG_RE.match(answer_text):
+        cleaned = _INSUFFICIENT_TAG_RE.sub("", answer_text).strip() or NO_EVIDENCE_MESSAGE
+        return {
+            "answer": cleaned,
+            "citations": [],
+            "has_sufficient_evidence": False,
+            "needs_clarification": False,
+            "clarification_options": [],
+            "evidence_assessment": {
+                "status": "insufficient",
+                "reason": "Model determined retrieved SOP excerpts do not answer the question.",
+                "top_relevance": assessment["top_relevance"],
+                "query_coverage": assessment["query_coverage"],
+            },
+            "generation_mode": "no_evidence",
+            "model_used": model_used,
+            "provider": provider_used,
+            "llm_notice": "",
+            "retrieved_chunk_ids": retrieved_ids,
+            "latency_ms": int((time.perf_counter() - start_ts) * 1000),
+        }
 
-    citations = _format_citations(retrieved_chunks, answer_text)
+    if answer_text and _CLARIFICATION_TAG_RE.match(answer_text):
+        cleaned = _CLARIFICATION_TAG_RE.sub("", answer_text).strip()
+        return {
+            "answer": cleaned or _build_clarification_message(assessment),
+            "citations": _format_citations(usable_chunks, cleaned),
+            "has_sufficient_evidence": False,
+            "needs_clarification": True,
+            "clarification_options": assessment["clarification_options"]
+            or [
+                {
+                    "document_id": c["document_id"],
+                    "document_code": c["document_code"],
+                    "title": c["title"],
+                    "version": c["version"],
+                    "section_number": c["section_number"],
+                    "section_title": c["section_title"],
+                    "iso17025_clause": c["iso17025_clause"],
+                    "label": f"{c['document_code']} v{c['version']} · Sec {c['section_number'] or '-'}",
+                    "suggested_question": f"What does {c['document_code']} v{c['version']} specify for {c['section_title']}?",
+                }
+                for c in usable_chunks[:3]
+            ],
+            "evidence_assessment": {
+                "status": "clarification_needed",
+                "reason": "Model requested clarification based on partial SOP evidence.",
+                "top_relevance": assessment["top_relevance"],
+                "query_coverage": assessment["query_coverage"],
+            },
+            "generation_mode": "clarification",
+            "model_used": model_used,
+            "provider": provider_used,
+            "llm_notice": "",
+            "retrieved_chunk_ids": retrieved_ids,
+            "latency_ms": int((time.perf_counter() - start_ts) * 1000),
+        }
+
+    if not answer_text:
+        answer_text = _build_extractive_fallback(question, usable_chunks)
+
+    citations = _format_citations(usable_chunks, answer_text)
     return {
         "answer": answer_text,
         "citations": citations,
         "has_sufficient_evidence": True,
+        "needs_clarification": False,
+        "clarification_options": [],
+        "evidence_assessment": {
+            "status": "sufficient",
+            "reason": assessment["reason"],
+            "top_relevance": assessment["top_relevance"],
+            "query_coverage": assessment["query_coverage"],
+        },
         "generation_mode": generation_mode,
         "model_used": model_used,
         "provider": provider_used,

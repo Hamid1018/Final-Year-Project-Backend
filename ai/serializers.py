@@ -178,6 +178,9 @@ class SOPChatMessageSerializer(serializers.ModelSerializer):
     created_at_iso = serializers.DateTimeField(source="created_at", format="%Y-%m-%dT%H:%M:%SZ", read_only=True) #type:ignore
     llm_notice = serializers.SerializerMethodField()
     provider = serializers.SerializerMethodField()
+    needs_clarification = serializers.SerializerMethodField()
+    clarification_options = serializers.SerializerMethodField()
+    evidence_assessment = serializers.SerializerMethodField()
 
     class Meta:
         model = SOPChatMessage
@@ -187,6 +190,9 @@ class SOPChatMessageSerializer(serializers.ModelSerializer):
             "content",
             "citations",
             "has_sufficient_evidence",
+            "needs_clarification",
+            "clarification_options",
+            "evidence_assessment",
             "generation_mode",
             "model_used",
             "provider",
@@ -201,6 +207,15 @@ class SOPChatMessageSerializer(serializers.ModelSerializer):
 
     def get_provider(self, obj):
         return (obj.metadata or {}).get("provider", "")
+
+    def get_needs_clarification(self, obj):
+        return bool((obj.metadata or {}).get("needs_clarification", False))
+
+    def get_clarification_options(self, obj):
+        return (obj.metadata or {}).get("clarification_options", [])
+
+    def get_evidence_assessment(self, obj):
+        return (obj.metadata or {}).get("evidence_assessment", {})
 
 
 class SOPChatSessionSerializer(serializers.ModelSerializer):

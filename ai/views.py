@@ -527,6 +527,9 @@ class SOPChatView(APIView):
             metadata={
                 "provider": generated["provider"],
                 "llm_notice": generated["llm_notice"],
+                "needs_clarification": generated["needs_clarification"],
+                "clarification_options": generated["clarification_options"],
+                "evidence_assessment": generated["evidence_assessment"],
             },
         )
         session.save(update_fields=["updated_at"])
@@ -539,6 +542,9 @@ class SOPChatView(APIView):
                 "assistant_message": SOPChatMessageSerializer(assistant_message).data,
                 "citations": generated["citations"],
                 "has_sufficient_evidence": generated["has_sufficient_evidence"],
+                "needs_clarification": generated["needs_clarification"],
+                "clarification_options": generated["clarification_options"],
+                "evidence_assessment": generated["evidence_assessment"],
                 "generation_mode": generated["generation_mode"],
                 "model_used": generated["model_used"],
                 "provider": generated["provider"],
