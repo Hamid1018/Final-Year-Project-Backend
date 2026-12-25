@@ -1,4 +1,7 @@
-﻿from django.utils.dateparse import parse_date
+﻿from datetime import datetime, time
+
+from django.utils import timezone
+from django.utils.dateparse import parse_date
 from rest_framework import generics, permissions
 from rest_framework.serializers import ModelSerializer
 
@@ -53,6 +56,7 @@ class IngestionJobLogListView(generics.ListAPIView):
         from_date = parse_date(self.request.query_params.get("from_date") or "")
         to_date = parse_date(self.request.query_params.get("to_date") or "")
 
+        tz = timezone.get_current_timezone()
         if status_val:
             qs = qs.filter(status=status_val)
         if file_name:
@@ -60,7 +64,10 @@ class IngestionJobLogListView(generics.ListAPIView):
         if uploader_id and (user.is_staff or user.is_superuser):
             qs = qs.filter(uploaded_by_id=uploader_id)
         if from_date:
-            qs = qs.filter(created_at__date__gte=from_date)
+            start_dt = timezone.make_aware(datetime.combine(from_date, time.min), tz)
+            qs = qs.filter(created_at__gte=start_dt)
         if to_date:
-            qs = qs.filter(created_at__date__lte=to_date)
+            end_dt = timezone.make_aware(datetime.combine(to_date, time.max), tz)
+            qs = qs.filter(created_at__lte=end_dt)
         return qs
+

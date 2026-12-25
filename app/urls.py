@@ -49,7 +49,7 @@ router.register(r'inspections', views.IncomingMaterialSampleInspectionViewSet, b
 router.register(r"instruments-integration",views.SampleAnalysisResultViewSet,basename="sample-analysis-results",)
 
 urlpatterns = [
-    path("api/ingestion/logs/", IngestionJobLogListView.as_view(), name="ingestion-job-logs"),
+    path("ingestion/logs/", IngestionJobLogListView.as_view(), name="ingestion-job-logs"),
     path('', include(router.urls)),
     
     path("profile/", views.UserProfileUpdateView.as_view(), name="user-profile"),
@@ -116,4 +116,5 @@ urlpatterns = [
     path("notifications/", views.NotificationListView.as_view(), name="notification-list",),
     path("notifications/<int:notification_id>/read/", views.MarkNotificationReadView.as_view(), name="mark-notification-read",),
 ]
+
 
