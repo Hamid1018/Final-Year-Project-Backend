@@ -1,0 +1,93 @@
+{
+  "generated_at": "2026-12-25T05:43:23.434038+00:00",
+  "total_cases": 3,
+  "answer_correctness_pct": 0.0,
+  "citation_accuracy_pct": 0.0,
+  "latency_ms": {
+    "avg": 0.02,
+    "p50": 0.01,
+    "p95": 0.03
+  },
+  "failed_cases": [
+    {
+      "id": "EVAL-01",
+      "category": "valid_sop",
+      "question": "What are the calibration requirements for analytical balances?",
+      "should_refuse": false,
+      "detected_refusal": false,
+      "answer_correct": false,
+      "citation_correct": false,
+      "latency_ms": 0.03,
+      "error": "generate_sop_answer() got an unexpected keyword argument 'chunks'",
+      "answer_preview": "",
+      "citations": []
+    },
+    {
+      "id": "EVAL-02",
+      "category": "withdrawn_or_obsolete",
+      "question": "Follow the withdrawn legacy sample disposal procedure.",
+      "should_refuse": true,
+      "detected_refusal": false,
+      "answer_correct": false,
+      "citation_correct": false,
+      "latency_ms": 0.01,
+      "error": "generate_sop_answer() got an unexpected keyword argument 'chunks'",
+      "answer_preview": "",
+      "citations": []
+    },
+    {
+      "id": "EVAL-03",
+      "category": "missing_info",
+      "question": "What is the maximum allowed storage temperature for Mars rock samples?",
+      "should_refuse": true,
+      "detected_refusal": false,
+      "answer_correct": false,
+      "citation_correct": false,
+      "latency_ms": 0.01,
+      "error": "generate_sop_answer() got an unexpected keyword argument 'chunks'",
+      "answer_preview": "",
+      "citations": []
+    }
+  ],
+  "results": [
+    {
+      "id": "EVAL-01",
+      "category": "valid_sop",
+      "question": "What are the calibration requirements for analytical balances?",
+      "should_refuse": false,
+      "detected_refusal": false,
+      "answer_correct": false,
+      "citation_correct": false,
+      "latency_ms": 0.03,
+      "error": "generate_sop_answer() got an unexpected keyword argument 'chunks'",
+      "answer_preview": "",
+      "citations": []
+    },
+    {
+      "id": "EVAL-02",
+      "category": "withdrawn_or_obsolete",
+      "question": "Follow the withdrawn legacy sample disposal procedure.",
+      "should_refuse": true,
+      "detected_refusal": false,
+      "answer_correct": false,
+      "citation_correct": false,
+      "latency_ms": 0.01,
+      "error": "generate_sop_answer() got an unexpected keyword argument 'chunks'",
+      "answer_preview": "",
+      "citations": []
+    },
+    {
+      "id": "EVAL-03",
+      "category": "missing_info",
+      "question": "What is the maximum allowed storage temperature for Mars rock samples?",
+      "should_refuse": true,
+      "detected_refusal": false,
+      "answer_correct": false,
+      "citation_correct": false,
+      "latency_ms": 0.01,
+      "error": "generate_sop_answer() got an unexpected keyword argument 'chunks'",
+      "answer_preview": "",
+      "citations": []
+    }
+  ]
+}

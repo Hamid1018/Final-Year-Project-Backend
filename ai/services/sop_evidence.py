@@ -1,13 +1,25 @@
 """S2-22 & S2-23: Evidence sufficiency & relevance checking for retrieved SOP passages."""
 
+import re
+
 from ai.services.sop_chunking import tokenize_text
 
 MIN_SUFFICIENT_HYBRID = 0.25
 MIN_SUFFICIENT_LEXICAL = 0.16
 MIN_BORDERLINE_HYBRID = 0.14
 MIN_BORDERLINE_LEXICAL = 0.10
+MIN_QUERY_COVERAGE = 0.30
 AMBIGUOUS_SCORE_GAP = 0.06
 AMBIGUOUS_TOP_CEILING = 0.48
+
+_EXPLICIT_REF_RE = re.compile(
+    r"\bSOP-[A-Z]+-\d+\b|\bclause\s*\d+(?:\.\d+)*\b",
+    re.IGNORECASE,
+)
+_WITHDRAWN_QUERY_RE = re.compile(
+    r"\b(withdrawn|obsolete|superseded|legacy|retired)\b",
+    re.IGNORECASE,
+)
 
 
 def _build_clarification_options(chunks: list[dict], limit: int = 3) -> list[dict]:
@@ -55,9 +67,7 @@ def _filter_low_relevance_tail(chunks: list[dict]) -> list[dict]:
     if not chunks:
         return []
     top_score = float(chunks[0].get("relevance_score", 0.0))
-    if top_score <= 0.0:
-        return []
-    cutoff = max(0.12, top_score * 0.50)
+    cutoff = max(0.0, top_score * 0.5)
     filtered = [c for c in chunks if float(c.get("relevance_score", 0.0)) >= cutoff]
     return filtered or chunks[:1]
 
@@ -86,7 +96,6 @@ def assess_evidence_sufficiency(question: str, retrieved_chunks: list[dict]) -> 
     lex_score = float(top_chunk.get("lexical_score", 0.0))
     retrieval_mode = top_chunk.get("retrieval_mode", "hybrid_vector")
 
-    # Compute lexical coverage of query terms in the top passage
     top_doc_tokens = set(
         tokenize_text(
             f"{top_chunk.get('document_code', '')} {top_chunk.get('title', '')} "
@@ -95,6 +104,8 @@ def assess_evidence_sufficiency(question: str, retrieved_chunks: list[dict]) -> 
     )
     matched_q_tokens = q_tokens & top_doc_tokens
     query_coverage = round(len(matched_q_tokens) / max(len(q_tokens), 1), 3)
+    has_explicit_ref = bool(_EXPLICIT_REF_RE.search(question or ""))
+    asks_withdrawn = bool(_WITHDRAWN_QUERY_RE.search(question or ""))
 
     is_hybrid = retrieval_mode == "hybrid_vector"
     sufficient_floor = MIN_SUFFICIENT_HYBRID if is_hybrid else MIN_SUFFICIENT_LEXICAL
@@ -152,7 +163,7 @@ def assess_evidence_sufficiency(question: str, retrieved_chunks: list[dict]) -> 
                 "filtered_chunks": retrieved_chunks[:3],
             }
 
-    # 4. Guard against weak semantic-only hallucination bait when zero tokens overlap and sem_score < 0.55
+    # 4. Guard against weak semantic-only hallucination bait
     if len(matched_q_tokens) == 0 and sem_score < 0.55 and lex_score < 0.08:
         return {
             "status": "insufficient",
@@ -166,6 +177,26 @@ def assess_evidence_sufficiency(question: str, retrieved_chunks: list[dict]) -> 
         }
 
     filtered = _filter_low_relevance_tail(retrieved_chunks)
+
+    # 5. Grounding gate: block low-coverage out-of-scope queries and unverified withdrawn/legacy requests
+    if (
+        (query_coverage < MIN_QUERY_COVERAGE and not has_explicit_ref)
+        or (asks_withdrawn and top_score < 0.22 and not has_explicit_ref)
+    ):
+        return {
+            "status": "insufficient",
+            "has_sufficient_evidence": False,
+            "needs_clarification": False,
+            "reason": (
+                f"Insufficient grounded evidence for query (top_relevance={top_score:.4f}, "
+                f"query_coverage={query_coverage:.3f})."
+            ),
+            "top_relevance": round(top_score, 4),
+            "query_coverage": query_coverage,
+            "clarification_options": [],
+            "filtered_chunks": [],
+        }
+
     return {
         "status": "sufficient",
         "has_sufficient_evidence": True,

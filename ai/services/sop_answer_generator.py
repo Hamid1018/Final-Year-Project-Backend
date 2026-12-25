@@ -293,7 +293,6 @@ def _build_extractive_fallback(question: str, chunks: list[dict]) -> str:
             for ln in (chunk.get("content") or "").splitlines()
             if ln.strip()
         ]
-        # Score lines by query term overlap while keeping source wording intact
         ranked = sorted(
             enumerate(lines),
             key=lambda item: (len(set(_tokenize(item[1])) & q_tokens), -item[0]),
@@ -320,15 +319,20 @@ def generate_sop_answer(
     assessment = assess_evidence_sufficiency(question, retrieved_chunks)
 
     if assessment["status"] == "insufficient":
+        reason = assessment.get("reason") or (
+            "Insufficient evidence in effective SOP documents to answer this question reliably."
+        )
         return {
-            "answer": NO_EVIDENCE_MESSAGE,
+            "answer": f"{NO_EVIDENCE_MESSAGE} ({reason})",
             "citations": [],
+            "refused": True,
+            "insufficient_evidence": True,
             "has_sufficient_evidence": False,
             "needs_clarification": False,
             "clarification_options": [],
             "evidence_assessment": {
                 "status": "insufficient",
-                "reason": assessment["reason"],
+                "reason": reason,
                 "top_relevance": assessment["top_relevance"],
                 "query_coverage": assessment["query_coverage"],
             },
@@ -341,11 +345,12 @@ def generate_sop_answer(
         }
 
     if assessment["status"] == "clarification_needed":
-        candidate_chunks = assessment["filtered_chunks"]
-        citations = _format_citations(candidate_chunks, "")
+        candidate_chunks = assessment.get("filtered_chunks") or []
         return {
             "answer": _build_clarification_message(assessment),
-            "citations": citations,
+            "citations": [],
+            "refused": True,
+            "insufficient_evidence": False,
             "has_sufficient_evidence": False,
             "needs_clarification": True,
             "clarification_options": assessment["clarification_options"],
@@ -364,6 +369,29 @@ def generate_sop_answer(
         }
 
     usable_chunks = assessment["filtered_chunks"]
+    if not usable_chunks:
+        return {
+            "answer": NO_EVIDENCE_MESSAGE,
+            "citations": [],
+            "refused": True,
+            "insufficient_evidence": True,
+            "has_sufficient_evidence": False,
+            "needs_clarification": False,
+            "clarification_options": [],
+            "evidence_assessment": {
+                "status": "insufficient",
+                "reason": "No usable SOP chunks remained after evidence filtering.",
+                "top_relevance": assessment.get("top_relevance", 0.0),
+                "query_coverage": assessment.get("query_coverage", 0.0),
+            },
+            "generation_mode": "no_evidence",
+            "model_used": "",
+            "provider": "",
+            "llm_notice": "",
+            "retrieved_chunk_ids": [],
+            "latency_ms": int((time.perf_counter() - start_ts) * 1000),
+        }
+
     cfg = _get_llm_config()
     retrieved_ids = [chunk["chunk_id"] for chunk in usable_chunks]
     llm_notice = ""
@@ -402,6 +430,8 @@ def generate_sop_answer(
         return {
             "answer": cleaned,
             "citations": [],
+            "refused": True,
+            "insufficient_evidence": True,
             "has_sufficient_evidence": False,
             "needs_clarification": False,
             "clarification_options": [],
@@ -423,7 +453,9 @@ def generate_sop_answer(
         cleaned = _CLARIFICATION_TAG_RE.sub("", answer_text).strip()
         return {
             "answer": cleaned or _build_clarification_message(assessment),
-            "citations": _format_citations(usable_chunks, cleaned),
+            "citations": [],
+            "refused": True,
+            "insufficient_evidence": False,
             "has_sufficient_evidence": False,
             "needs_clarification": True,
             "clarification_options": assessment["clarification_options"]
@@ -462,6 +494,8 @@ def generate_sop_answer(
     return {
         "answer": answer_text,
         "citations": citations,
+        "refused": False,
+        "insufficient_evidence": False,
         "has_sufficient_evidence": True,
         "needs_clarification": False,
         "clarification_options": [],

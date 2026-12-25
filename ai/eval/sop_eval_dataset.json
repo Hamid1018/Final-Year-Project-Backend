@@ -3,9 +3,9 @@
     "id": "EVAL-01",
     "category": "valid_sop",
     "question": "What are the calibration requirements for analytical balances?",
-    "expected_answer_keywords": ["calibration", "balance", "reference"],
-    "expected_doc_codes": ["SOP-CAL-01"],
-    "expected_clauses": ["5.1"],
+    "expected_answer_keywords": ["calibration", "sop-cal-001"],
+    "expected_doc_codes": ["SOP-CAL-001"],
+    "expected_clauses": ["6.4"],
     "should_refuse": false,
     "role": "analyst"
   },
@@ -28,5 +28,25 @@
     "expected_clauses": [],
     "should_refuse": true,
     "role": "lab_manager"
+  },
+  {
+    "id": "EVAL-04",
+    "category": "valid_sop",
+    "question": "What actions are required on Westgard rule breaches and control charts?",
+    "expected_answer_keywords": ["westgard", "sop-qc-005"],
+    "expected_doc_codes": ["SOP-QC-005"],
+    "expected_clauses": ["7.7"],
+    "should_refuse": false,
+    "role": "analyst"
+  },
+  {
+    "id": "EVAL-05",
+    "category": "valid_sop",
+    "question": "How is nonconforming work handled and escalated to CAPA?",
+    "expected_answer_keywords": ["nonconforming", "sop-ncw-003"],
+    "expected_doc_codes": ["SOP-NCW-003"],
+    "expected_clauses": ["7.10"],
+    "should_refuse": false,
+    "role": "analyst"
   }
 ]
