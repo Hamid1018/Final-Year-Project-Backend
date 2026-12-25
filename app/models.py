@@ -1425,3 +1425,43 @@ class NotificationRead(models.Model):
 
 
     
+from django.conf import settings
+from django.db import models
+
+
+class IngestionJobLog(models.Model):
+    STATUS_CHOICES = [
+        ("pending", "Pending"),
+        ("processing", "Processing"),
+        ("processed", "Processed"),
+        ("partial", "Partial Quarantine"),
+        ("failed", "Failed"),
+        ("duplicate", "Duplicate"),
+    ]
+
+    file_name = models.CharField(max_length=255, db_index=True)
+    checksum = models.CharField(max_length=64, blank=True, default="", db_index=True)
+    uploaded_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="ingestion_job_logs",
+    )
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default="pending", db_index=True)
+    total_rows = models.PositiveIntegerField(default=0)
+    accepted_count = models.PositiveIntegerField(default=0)
+    quarantined_count = models.PositiveIntegerField(default=0)
+    retry_count = models.PositiveIntegerField(default=0)
+    archive_path = models.CharField(max_length=500, blank=True, default="")
+    quarantine_path = models.CharField(max_length=500, blank=True, default="")
+    error_summary = models.JSONField(default=list, blank=True)
+    started_at = models.DateTimeField(null=True, blank=True)
+    finished_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"{self.file_name} ({self.status})"

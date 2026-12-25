@@ -212,6 +212,11 @@ INGEST_QUARANTINE_DIR = os.getenv(
     str(BASE_DIR / "media" / "quarantine"),
 )
 
+INGEST_ARCHIVE_DIR = os.getenv(
+    "INGEST_ARCHIVE_DIR",
+    str(BASE_DIR / "media" / "archive"),
+)
+
 
 # DATABASES = {
 #     "default": {
