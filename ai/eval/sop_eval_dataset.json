@@ -1,0 +1,32 @@
+[
+  {
+    "id": "EVAL-01",
+    "category": "valid_sop",
+    "question": "What are the calibration requirements for analytical balances?",
+    "expected_answer_keywords": ["calibration", "balance", "reference"],
+    "expected_doc_codes": ["SOP-CAL-01"],
+    "expected_clauses": ["5.1"],
+    "should_refuse": false,
+    "role": "analyst"
+  },
+  {
+    "id": "EVAL-02",
+    "category": "withdrawn_or_obsolete",
+    "question": "Follow the withdrawn legacy sample disposal procedure.",
+    "expected_answer_keywords": [],
+    "expected_doc_codes": [],
+    "expected_clauses": [],
+    "should_refuse": true,
+    "role": "analyst"
+  },
+  {
+    "id": "EVAL-03",
+    "category": "missing_info",
+    "question": "What is the maximum allowed storage temperature for Mars rock samples?",
+    "expected_answer_keywords": [],
+    "expected_doc_codes": [],
+    "expected_clauses": [],
+    "should_refuse": true,
+    "role": "lab_manager"
+  }
+]
