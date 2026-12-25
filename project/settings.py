@@ -202,6 +202,17 @@ SOP_EMBEDDING_MODEL = os.getenv(
 SOP_CHUNK_MAX_CHARS = int(os.getenv("SOP_CHUNK_MAX_CHARS", "1000"))
 SOP_CHUNK_OVERLAP_CHARS = int(os.getenv("SOP_CHUNK_OVERLAP_CHARS", "150"))
 
+# ======================
+# RESILIENT INGESTION (GF-5)
+# ======================
+INGEST_MAX_RETRIES = int(os.getenv("INGEST_MAX_RETRIES", "3"))
+INGEST_RETRY_BACKOFF_SECONDS = float(os.getenv("INGEST_RETRY_BACKOFF_SECONDS", "0.25"))
+INGEST_QUARANTINE_DIR = os.getenv(
+    "INGEST_QUARANTINE_DIR",
+    str(BASE_DIR / "media" / "quarantine"),
+)
+
+
 # DATABASES = {
 #     "default": {
 #         "ENGINE": "django.db.backends.sqlite3",
