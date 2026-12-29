@@ -2,6 +2,7 @@
 
 import hashlib
 import os
+import re
 import zipfile
 import xml.etree.ElementTree as ET
 
@@ -35,6 +36,20 @@ def validate_sop_file(uploaded_file):
     return ext
 
 
+def _extract_docx_paragraph_text(p_elem) -> str:
+    """Extracts paragraph text while preserving Word <w:tab/> and line-break spacing."""
+    parts = []
+    for elem in p_elem.iter():
+        if elem.tag == f"{_W_NS}t" and elem.text:
+            parts.append(elem.text)
+        elif elem.tag == f"{_W_NS}tab":
+            parts.append(" ")
+        elif elem.tag in (f"{_W_NS}br", f"{_W_NS}cr"):
+            parts.append("\n")
+    joined = "".join(parts)
+    return re.sub(r"[ \t]+", " ", joined).strip()
+
+
 def _extract_docx_pages(file_path: str) -> list[tuple[int, str]]:
     """Extracts paragraph and table text from DOCX using stdlib zipfile + XML (no extra deps)."""
     lines = []
@@ -50,7 +65,7 @@ def _extract_docx_pages(file_path: str) -> list[tuple[int, str]]:
 
     for child in body:
         if child.tag == f"{_W_NS}p":
-            text = "".join(t.text for t in child.iter(f"{_W_NS}t") if t.text).strip()
+            text = _extract_docx_paragraph_text(child)
             if text:
                 lines.append(text)
         elif child.tag == f"{_W_NS}tbl":
@@ -58,8 +73,10 @@ def _extract_docx_pages(file_path: str) -> list[tuple[int, str]]:
                 cells = []
                 for cell in row.findall(f"{_W_NS}tc"):
                     cell_text = " ".join(
-                        "".join(t.text for t in p.iter(f"{_W_NS}t") if t.text).strip()
-                        for p in cell.findall(f"{_W_NS}p")
+                        filter(
+                            None,
+                            (_extract_docx_paragraph_text(p) for p in cell.findall(f"{_W_NS}p")),
+                        )
                     ).strip()
                     if cell_text:
                         cells.append(cell_text)

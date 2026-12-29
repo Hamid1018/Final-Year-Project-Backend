@@ -2,7 +2,7 @@
 
 import re
 
-from ai.services.sop_chunking import tokenize_text
+from ai.services.sop_chunking import SOP_DOC_CODE_RE, tokenize_text
 
 MIN_SUFFICIENT_HYBRID = 0.25
 MIN_SUFFICIENT_LEXICAL = 0.16
@@ -13,7 +13,7 @@ AMBIGUOUS_SCORE_GAP = 0.06
 AMBIGUOUS_TOP_CEILING = 0.48
 
 _EXPLICIT_REF_RE = re.compile(
-    r"\bSOP-[A-Z]+-\d+\b|\bclause\s*\d+(?:\.\d+)*\b",
+    rf"(?:{SOP_DOC_CODE_RE.pattern})|\bclause\s*\d+(?:\.\d+)*\b",
     re.IGNORECASE,
 )
 _WITHDRAWN_QUERY_RE = re.compile(
@@ -103,11 +103,26 @@ def assess_evidence_sufficiency(question: str, retrieved_chunks: list[dict]) -> 
         )
     )
     matched_q_tokens = q_tokens & top_doc_tokens
-    query_coverage = round(len(matched_q_tokens) / max(len(q_tokens), 1), 3)
+    raw_query_coverage = round(len(matched_q_tokens) / max(len(q_tokens), 1), 3)
+    idf_cov = top_chunk.get("idf_query_coverage")
+    if idf_cov is None:
+        query_coverage = raw_query_coverage
+    elif top_score >= 0.43:
+        query_coverage = max(raw_query_coverage, round(float(idf_cov), 3))
+    else:
+        query_coverage = round(float(idf_cov), 3)
     has_explicit_ref = bool(_EXPLICIT_REF_RE.search(question or ""))
     asks_withdrawn = bool(_WITHDRAWN_QUERY_RE.search(question or ""))
 
     is_hybrid = retrieval_mode == "hybrid_vector"
+    emb_model = str(top_chunk.get("embedding_model") or "").lower()
+    is_dense_vector = is_hybrid and bool(emb_model) and not emb_model.startswith("hashed")
+    unmatched_oov_terms = list(top_chunk.get("unmatched_oov_terms") or [])
+    top_mentions_withdrawn = bool(
+        _WITHDRAWN_QUERY_RE.search(
+            f"{top_chunk.get('title', '')} {top_chunk.get('section_title', '')} {top_chunk.get('content', '')}"
+        )
+    )
     sufficient_floor = MIN_SUFFICIENT_HYBRID if is_hybrid else MIN_SUFFICIENT_LEXICAL
     borderline_floor = MIN_BORDERLINE_HYBRID if is_hybrid else MIN_BORDERLINE_LEXICAL
 
@@ -178,10 +193,31 @@ def assess_evidence_sufficiency(question: str, retrieved_chunks: list[dict]) -> 
 
     filtered = _filter_low_relevance_tail(retrieved_chunks)
 
-    # 5. Grounding gate: block low-coverage out-of-scope queries and unverified withdrawn/legacy requests
+    # 5. Grounding gate: block low-coverage out-of-scope queries, unseen-term false matches,
+    # and requests to follow withdrawn/legacy procedures not covered by effective SOPs
+    single_weak_hit = (
+        is_hybrid
+        and len(q_tokens) >= 3
+        and len(matched_q_tokens) <= 1
+        and sem_score < 0.30
+        and not has_explicit_ref
+    )
+    weak_oov_hit = (
+        is_dense_vector
+        and bool(unmatched_oov_terms)
+        and top_score < 0.43
+        and not has_explicit_ref
+    )
+    withdrawn_mismatch = (
+        asks_withdrawn
+        and not has_explicit_ref
+        and (top_score < 0.22 or not top_mentions_withdrawn)
+    )
     if (
-        (query_coverage < MIN_QUERY_COVERAGE and not has_explicit_ref)
-        or (asks_withdrawn and top_score < 0.22 and not has_explicit_ref)
+        single_weak_hit
+        or weak_oov_hit
+        or withdrawn_mismatch
+        or (query_coverage < MIN_QUERY_COVERAGE and not has_explicit_ref)
     ):
         return {
             "status": "insufficient",

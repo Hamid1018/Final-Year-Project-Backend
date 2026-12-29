@@ -14,6 +14,7 @@ from django.utils import timezone
 
 from ai.models import SOPChunk, SOPDocument, SOPIndexLog, SOPVectorRecord
 from ai.services.sop_chunking import (
+    SOP_DOC_CODE_RE,
     STOPWORDS,
     chunk_sop_content,
     stem_token,
@@ -39,14 +40,14 @@ from ai.services.sop_vector_store import (
     upsert_document_vectors,
 )
 
-DEFAULT_TOP_K = 4
+DEFAULT_TOP_K = 5
 MIN_LEXICAL_SCORE = 0.14
 MIN_HYBRID_SCORE = 0.30
 MIN_SEMANTIC_ONLY_SCORE = 0.48
 MIN_EXACT_MATCH_SCORE = 0.10
 MAX_CHUNK_CHARS = 1000
 
-_DOC_CODE_RE = re.compile(r"\bSOP-[A-Z]{2,6}-\d{2,4}\b", re.IGNORECASE)
+_DOC_CODE_RE = SOP_DOC_CODE_RE
 _CLAUSE_RE = re.compile(
     r"\bclause\s+(\d+(?:\.\d+){1,2})\b|\b([4-8]\.\d{1,2}(?:\.\d{1,2})?)\b",
     re.IGNORECASE,
@@ -403,6 +404,12 @@ def build_sop_index(force_rebuild: bool = False):
             f"{chunk.content}"
         )
         tokens = tokenize_text(searchable)
+        body_tokens = set(tokenize_text(f"{chunk.section_title} {chunk.content}"))
+        line_token_sets = [
+            set(tokenize_text(ln))
+            for ln in (chunk.content or "").splitlines()
+            if ln.strip()
+        ]
         records.append({
             "chunk_id": str(chunk.id),
             "document_id": str(doc.id),
@@ -414,6 +421,7 @@ def build_sop_index(force_rebuild: bool = False):
             "category": doc.category,
             "owner_role": doc.owner_role,
             "iso17025_clause": chunk.iso17025_clause or doc.iso17025_clause,
+            "clauses_referenced": chunk.clauses_referenced or [],
             "effective_date": doc.effective_date.isoformat() if doc.effective_date else "",
             "review_due_date": doc.review_due_date.isoformat() if doc.review_due_date else "",
             "is_synthetic": doc.is_synthetic,
@@ -424,6 +432,8 @@ def build_sop_index(force_rebuild: bool = False):
             "content": chunk.content,
             "embedding": vec_rec.embedding if vec_rec else None,
             "embedding_model": vec_rec.embedding_model if vec_rec else "",
+            "body_tokens": body_tokens,
+            "line_token_sets": line_token_sets,
             "tf": Counter(tokens),
         })
 
@@ -524,6 +534,21 @@ def retrieve_relevant_sop_chunks(
     q_vec = {term: val / q_norm for term, val in q_raw.items()}
     q_token_set = set(query_tokens)
 
+    # Permitted-only DF/IDF prevents restricted documents from influencing coverage weights
+    perm_doc_count = len(records) or 1
+    perm_df = Counter()
+    for rec in records:
+        for term in rec["tf"].keys():
+            perm_df[term] += 1
+    perm_q_weights = {
+        term: math.log((perm_doc_count + 1) / (perm_df.get(term, 0) + 1)) + 1.0
+        for term in q_token_set
+    }
+    perm_q_weight_total = sum(perm_q_weights.values()) or 1.0
+    unmatched_oov_terms = sorted(
+        t for t in q_token_set if perm_df.get(t, 0) == 0 and not t.isdigit()
+    )
+
     explicit_codes = {m.upper() for m in _DOC_CODE_RE.findall(question or "")}
     explicit_clauses = {
         (m.group(1) or m.group(2))
@@ -553,8 +578,10 @@ def retrieve_relevant_sop_chunks(
         code_hit = rec["document_code"].upper() in explicit_codes
         clause_hit = bool(
             explicit_clauses
-            and rec["iso17025_clause"]
-            and any(rec["iso17025_clause"].startswith(cl) for cl in explicit_clauses)
+            and (
+                (rec["iso17025_clause"] and any(rec["iso17025_clause"].startswith(cl) for cl in explicit_clauses))
+                or any(ref in explicit_clauses for ref in (rec.get("clauses_referenced") or []))
+            )
         )
 
         lex_sim = sum(q_vec[term] * rec["vec"].get(term, 0.0) for term in q_vec)
@@ -562,8 +589,22 @@ def retrieve_relevant_sop_chunks(
         has_vector = idx in vec_index_set
 
         if has_vector:
-            # Hybrid fusion: semantic understanding + exact laboratory term precision
-            combined = (0.58 * sem_sim) + (0.42 * min(lex_sim * 1.8, 1.0))
+            # Hybrid fusion: semantic understanding + exact lab terms + IDF body & clause-line overlap
+            body_hits = q_token_set & rec.get("body_tokens", set())
+            body_idf_ratio = sum(perm_q_weights.get(t, 0.0) for t in body_hits) / perm_q_weight_total
+            best_line_idf = 0.0
+            for ln_toks in rec.get("line_token_sets") or ():
+                ln_hits = q_token_set & ln_toks
+                if ln_hits:
+                    score_ln = sum(perm_q_weights.get(t, 0.0) for t in ln_hits) / perm_q_weight_total
+                    if score_ln > best_line_idf:
+                        best_line_idf = score_ln
+            combined = (
+                (0.46 * sem_sim)
+                + (0.30 * min(lex_sim * 1.8, 1.0))
+                + (0.14 * body_idf_ratio)
+                + (0.10 * best_line_idf)
+            )
             boost = (0.28 if code_hit else 0.0) + (0.16 if clause_hit else 0.0)
             final_score = min(combined + boost, 0.99)
 
@@ -595,6 +636,16 @@ def retrieve_relevant_sop_chunks(
 
     results = []
     for rank, (score, sem_sim, lex_sim, retrieval_mode, rec) in enumerate(scored[:top_k], start=1):
+        rec_toks = set(
+            tokenize_text(
+                f"{rec['document_code']} {rec['title']} {rec['section_title']} {rec['content']}"
+            )
+        )
+        matched_q = q_token_set & rec_toks
+        idf_query_coverage = round(
+            sum(perm_q_weights[t] for t in matched_q) / perm_q_weight_total,
+            3,
+        )
         results.append({
             "citation_label": f"S{rank}",
             "chunk_id": rec["chunk_id"],
@@ -607,6 +658,7 @@ def retrieve_relevant_sop_chunks(
             "category": rec["category"],
             "owner_role": rec["owner_role"],
             "iso17025_clause": rec["iso17025_clause"],
+            "clauses_referenced": rec.get("clauses_referenced", []),
             "effective_date": rec["effective_date"],
             "review_due_date": rec["review_due_date"],
             "section_number": rec["section_number"],
@@ -619,6 +671,8 @@ def retrieve_relevant_sop_chunks(
             "relevance_percentage": round(score * 100, 1),
             "semantic_score": round(sem_sim, 4),
             "lexical_score": round(lex_sim, 4),
+            "idf_query_coverage": idf_query_coverage,
+            "unmatched_oov_terms": unmatched_oov_terms,
             "retrieval_mode": retrieval_mode,
             "embedding_model": rec["embedding_model"],
             "is_synthetic": rec["is_synthetic"],

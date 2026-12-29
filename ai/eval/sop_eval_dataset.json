@@ -3,9 +3,9 @@
     "id": "EVAL-01",
     "category": "valid_sop",
     "question": "What are the calibration requirements for analytical balances?",
-    "expected_answer_keywords": ["calibration", "sop-cal-001"],
-    "expected_doc_codes": ["SOP-CAL-001"],
-    "expected_clauses": ["6.4"],
+    "expected_answer_keywords": ["calibration"],
+    "expected_any_doc_codes": ["SOP-CAL-001", "EAL-EQP-SOP-040"],
+    "expected_any_clauses": ["6.4", "3", "4.2"],
     "should_refuse": false,
     "role": "analyst"
   },
@@ -46,6 +46,16 @@
     "expected_answer_keywords": ["nonconforming", "sop-ncw-003"],
     "expected_doc_codes": ["SOP-NCW-003"],
     "expected_clauses": ["7.10"],
+    "should_refuse": false,
+    "role": "analyst"
+  },
+  {
+    "id": "EVAL-06",
+    "category": "valid_sop",
+    "question": "What should I do if an instrument calibration is overdue under SOP-CAL-001?",
+    "expected_answer_keywords": ["calibration", "sop-cal-001"],
+    "expected_doc_codes": ["SOP-CAL-001"],
+    "expected_clauses": ["6.4"],
     "should_refuse": false,
     "role": "analyst"
   }

@@ -13,15 +13,20 @@ SYSTEM_PROMPT = (
     "Strict grounding & refusal rules:\n"
     "1. Answer ONLY using facts explicitly stated in the provided SOP excerpts.\n"
     "2. Do NOT invent steps, tolerances, limits, deadlines, document numbers, versions, or clauses.\n"
-    "3. If the provided SOP excerpts do NOT contain sufficient information to answer the question, "
-    "start your response with the exact tag [INSUFFICIENT_EVIDENCE] followed by one short sentence "
-    "explaining what information is missing from the indexed SOPs.\n"
-    "4. If the question is ambiguous or the excerpts only partially cover it, start your response "
-    "with the exact tag [CLARIFICATION_NEEDED] and ask one concise clarifying question referencing "
-    "only the SOP documents/sections provided.\n"
-    "5. For every supported answer, explicitly identify the supporting document name/code, version, "
-    "and ISO/IEC 17025 clause or section number (e.g., SOP-CAL-001 v2.1, Section 4.2, Clause 6.4) "
-    "alongside inline markers [S1], [S2].\n"
+    "3. Start your response with the exact tag [INSUFFICIENT_EVIDENCE] ONLY when the provided SOP "
+    "excerpts cover an unrelated topic or do not contain a relevant rule to answer the question. "
+    "If an effective SOP excerpt provides the applicable safety/quality rule or answers the question "
+    "indirectly (for example, classifying a spill threshold as a major spill requiring evacuation, "
+    "or stating that testing into compliance is prohibited without a fixed retry count), answer directly "
+    "with that rule instead of refusing.\n"
+    "4. Answer directly whenever the provided SOP excerpts state a relevant rule, threshold, "
+    "schedule, or safety/quality requirement. If the excerpts list conditions, per-test rules, or "
+    "version history notes, state the applicable current effective rule clearly with its citations "
+    "instead of withholding the answer or asking unnecessary questions.\n"
+    "5. For every supported answer, state the current effective requirement clearly (do not repeat "
+    "superseded values from revision-history notes unless the user specifically asks what changed) "
+    "and explicitly identify the supporting document name/code, version, and clause or section number "
+    "(e.g., SOP-CAL-001 v2.1, Section 4.2, Clause 6.4) alongside inline markers [S1], [S2].\n"
     "6. Write concisely in plain laboratory language using short paragraphs or bullet points.\n"
     "7. Your answer is advisory only — the technician must verify against the official controlled SOP."
 )
@@ -99,10 +104,16 @@ def _get_llm_config() -> dict:
 def _format_context_blocks(chunks: list[dict]) -> str:
     blocks = []
     for chunk in chunks:
+        clauses_list = chunk.get("clauses_referenced") or []
+        clause_info = (
+            ", ".join(str(c) for c in clauses_list)
+            if clauses_list
+            else (chunk.get("iso17025_clause") or "-")
+        )
         header = (
             f"[{chunk['citation_label']}] {chunk['document_code']} v{chunk['version']} — "
             f"{chunk['title']} | Section {chunk['section_number'] or '-'} "
-            f"({chunk['section_title']}) | Clause {chunk['iso17025_clause'] or '-'} | "
+            f"({chunk['section_title']}) | Clauses {clause_info} | "
             f"Page {chunk['page_number']} | Effective {chunk['effective_date'] or 'N/A'}"
         )
         blocks.append(f"{header}\n{chunk['content']}")
@@ -138,7 +149,7 @@ def _call_gemini(cfg: dict, user_prompt: str) -> str:
     payload = {
         "systemInstruction": {"parts": [{"text": SYSTEM_PROMPT}]},
         "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
-        "generationConfig": {"temperature": 0.15, "maxOutputTokens": 700},
+        "generationConfig": {"temperature": 0.0, "maxOutputTokens": 700},
     }
     response = requests.post(
         url,
@@ -163,7 +174,7 @@ def _call_anthropic(cfg: dict, user_prompt: str) -> str:
     payload = {
         "model": cfg["model"],
         "max_tokens": 700,
-        "temperature": 0.15,
+        "temperature": 0.0,
         "system": SYSTEM_PROMPT,
         "messages": [{"role": "user", "content": user_prompt}],
     }
@@ -192,7 +203,7 @@ def _call_openai_compatible(cfg: dict, user_prompt: str) -> str:
     url = f"{cfg['base_url']}/chat/completions"
     payload = {
         "model": cfg["model"],
-        "temperature": 0.15,
+        "temperature": 0.0,
         "max_tokens": 700,
         "messages": [
             {"role": "system", "content": SYSTEM_PROMPT},
@@ -243,6 +254,7 @@ def _format_citations(chunks: list[dict], answer_text: str) -> list[dict]:
             "effective_date": chunk["effective_date"],
             "review_due_date": chunk["review_due_date"],
             "iso17025_clause": chunk["iso17025_clause"],
+            "clauses_referenced": chunk.get("clauses_referenced", []),
             "category": chunk["category"],
             "owner_role": chunk["owner_role"],
             "section_number": chunk["section_number"],
@@ -287,7 +299,7 @@ def _format_provenance_line(chunk: dict) -> str:
 def _build_extractive_fallback(question: str, chunks: list[dict]) -> str:
     q_tokens = set(_tokenize(question))
     bullets = []
-    for chunk in chunks[:3]:
+    for idx, chunk in enumerate(chunks[:4]):
         lines = [
             re.sub(r"^[-*•]\s*", "", ln.strip())
             for ln in (chunk.get("content") or "").splitlines()
@@ -298,10 +310,12 @@ def _build_extractive_fallback(question: str, chunks: list[dict]) -> str:
             key=lambda item: (len(set(_tokenize(item[1])) & q_tokens), -item[0]),
             reverse=True,
         )
-        selected_lines = [ln for _, ln in sorted(ranked[:2], key=lambda x: x[0])]
+        max_lines = 3 if idx < 2 else 2
+        max_chars = 520 if idx == 0 else 360
+        selected_lines = [ln for _, ln in sorted(ranked[:max_lines], key=lambda x: x[0])]
         summary = " ".join(selected_lines).strip()
-        if len(summary) > 360:
-            summary = summary[:357].rstrip() + "..."
+        if len(summary) > max_chars:
+            summary = summary[: max_chars - 3].rstrip() + "..."
         bullets.append(
             f"- **{_format_provenance_line(chunk)}**: "
             f"{summary} [{chunk['citation_label']}]"
@@ -314,6 +328,7 @@ def generate_sop_answer(
     question: str,
     retrieved_chunks: list[dict],
     history: list[dict] | None = None,
+    retry_on_rate_limit: int = 0,
 ) -> dict:
     start_ts = time.perf_counter()
     assessment = assess_evidence_sufficiency(question, retrieved_chunks)
@@ -402,22 +417,42 @@ def generate_sop_answer(
 
     if cfg["api_key"]:
         user_prompt = _build_user_prompt(question, usable_chunks, history=history)
-        try:
-            answer_text = _invoke_llm(cfg, user_prompt)
-            generation_mode = "llm"
-            model_used = cfg["model"]
-            provider_used = cfg["provider"]
-        except requests.HTTPError as exc:
-            status_code = exc.response.status_code if exc.response is not None else "unknown"
-            llm_notice = (
-                f"Configured LLM provider ({cfg['provider']}) returned HTTP {status_code}; "
-                "showing a grounded extractive summary from matching SOPs instead."
-            )
-        except Exception:
-            llm_notice = (
-                f"Configured LLM provider ({cfg['provider']}) could not be reached; "
-                "showing a grounded extractive summary from matching SOPs instead."
-            )
+        attempts = max(1, 1 + int(retry_on_rate_limit or 0))
+        for attempt in range(attempts):
+            try:
+                answer_text = _invoke_llm(cfg, user_prompt)
+                generation_mode = "llm"
+                model_used = cfg["model"]
+                provider_used = cfg["provider"]
+                llm_notice = ""
+                break
+            except requests.HTTPError as exc:
+                status_code = exc.response.status_code if exc.response is not None else "unknown"
+                if status_code == 429 and attempt + 1 < attempts:
+                    should_retry = (
+                        exc.response.headers.get("x-should-retry", "").lower() != "false"
+                        if exc.response is not None
+                        else True
+                    )
+                    retry_after_raw = exc.response.headers.get("Retry-After") if exc.response is not None else None
+                    try:
+                        wait_s = float(retry_after_raw)
+                    except (TypeError, ValueError):
+                        wait_s = 8.0 * (attempt + 1)
+                    if should_retry and wait_s <= 25.0:
+                        time.sleep(max(wait_s, 2.0))
+                        continue
+                llm_notice = (
+                    f"Configured LLM provider ({cfg['provider']}) returned HTTP {status_code}; "
+                    "showing a grounded extractive summary from matching SOPs instead."
+                )
+                break
+            except Exception:
+                llm_notice = (
+                    f"Configured LLM provider ({cfg['provider']}) could not be reached; "
+                    "showing a grounded extractive summary from matching SOPs instead."
+                )
+                break
     else:
         llm_notice = (
             "LLM_API_KEY is not configured in .env; showing a grounded extractive summary "

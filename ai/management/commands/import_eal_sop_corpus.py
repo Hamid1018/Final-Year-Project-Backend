@@ -1,6 +1,7 @@
 """Import the client-provided EAL Synthetic SOP Corpus into SOPDocument & vector store."""
 
 import os
+import re
 from datetime import date, datetime
 from pathlib import Path
 
@@ -46,6 +47,17 @@ def _parse_date(val):
         except ValueError:
             continue
     return None
+
+
+_ISO_DOC_CLAUSE_RE = re.compile(
+    r"ISO(?:/IEC)?\s*17025(?::\d{4})?,?\s*clauses?\s+(\d+(?:\.\d+)*)",
+    re.IGNORECASE,
+)
+
+
+def _extract_doc_iso_clause(text: str) -> str:
+    match = _ISO_DOC_CLAUSE_RE.search(text or "")
+    return match.group(1).strip() if match else ""
 
 
 def _parse_roles(raw_access, access_level: str) -> list[str]:
@@ -155,6 +167,7 @@ class Command(BaseCommand):
                 "status": status,
                 "access_level": access_level,
                 "allowed_role_names": allowed_role_names,
+                "iso17025_clause": _extract_doc_iso_clause(extracted["full_text"]),
                 "category": category,
                 "owner_role": owner_role,
                 "effective_date": effective_date,
@@ -171,8 +184,10 @@ class Command(BaseCommand):
                 defaults=defaults,
             )
 
-            # Attach original DOCX/PDF file inside media/ai_sops/ if not already attached
-            if source_path and source_path.exists() and not doc.file:
+            # Attach/refresh source DOCX/PDF inside media/ai_sops/
+            if source_path and source_path.exists() and (not doc.file or options["force"]):
+                if doc.file:
+                    doc.file.delete(save=False)
                 with open(source_path, "rb") as fh:
                     django_file = File(fh, name=os.path.basename(source_path))
                     doc.file.save(os.path.basename(source_path), django_file, save=False)

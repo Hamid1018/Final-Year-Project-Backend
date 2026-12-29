@@ -8,14 +8,21 @@ from django.conf import settings
 DEFAULT_MAX_CHUNK_CHARS = 1000
 DEFAULT_OVERLAP_CHARS = 150
 
+SOP_DOC_CODE_RE = re.compile(
+    r"\b(?:[A-Z]{2,6}-[A-Z]{2,6}-SOP-\d{2,4}|SOP-[A-Z]{2,6}-\d{2,4})\b",
+    re.IGNORECASE,
+)
 _SECTION_HEADER_RE = re.compile(
     r"^(?:#{1,4}\s+)?(?:(?:Section|Sec\.?|Clause)\s+)?(\d+(?:\.\d+){0,3})[\s:\-–]+([A-Za-z][^\n]{1,120})$",
     re.IGNORECASE,
 )
 _CLAUSE_RE = re.compile(
-    r"\bclause\s+([4-8](?:\.\d{1,2}){1,2})\b|\b([4-8]\.\d{1,2}(?:\.\d{1,2})?)\b",
+    r"\bclauses?\s+([4-8](?:\.[1-9]\d?){1,2})\b"
+    r"|(?<!pH\s)(?<!Version\s)(?<![Vv]\s)\b([4-8]\.[1-9]\d?(?:\.[1-9]\d?)?)\b",
     re.IGNORECASE,
 )
+_SUBCLAUSE_LINE_RE = re.compile(r"^\s*(\d+\.\d+(?:\.\d+)?)(?=\s|$)", re.MULTILINE)
+SHORT_LAB_ACRONYMS = {"ph", "qa", "qc", "pt", "uv", "ir", "gc", "lc", "ms"}
 
 STOPWORDS = {
     "a", "an", "the", "and", "or", "but", "if", "then", "else", "when", "what",
@@ -29,6 +36,7 @@ STOPWORDS = {
     "need", "needs", "want", "know", "per", "any", "all", "no", "not", "also",
     "only", "used", "use", "using", "there", "here", "over", "after", "before",
     "during", "between", "through", "such", "than", "very", "more", "most",
+    "many", "much", "often",
 }
 
 
@@ -38,16 +46,20 @@ def stem_token(token: str) -> str:
         return token
     for suffix, min_len in (
         ("ization", 9), ("ations", 8), ("ation", 7), ("itions", 8), ("ition", 7),
-        ("ments", 7), ("ment", 6), ("ities", 7), ("ity", 5), ("ating", 7),
-        ("ated", 6), ("ing", 5), ("ied", 5), ("ies", 5), ("ers", 5),
-        ("ed", 4), ("es", 4), ("s", 4),
+        ("ments", 7), ("ment", 6), ("ities", 7), ("ity", 5),
+        ("ating", 7), ("ated", 6), ("ates", 7), ("ate", 6),
+        ("ing", 5), ("ied", 5), ("ies", 5), ("ers", 5),
+        ("shes", 6), ("ches", 6), ("xes", 5), ("zes", 5), ("sses", 6),
+        ("ed", 4), ("s", 4),
     ):
+        if suffix == "s" and token.endswith("ss"):
+            continue
         if token.endswith(suffix) and len(token) >= min_len:
             stem = token[: -len(suffix)]
             if suffix in ("ied", "ies"):
                 return stem + "y"
-            if suffix in ("ating", "ated"):
-                return stem + "at"
+            if suffix in ("shes", "ches", "xes", "zes", "sses"):
+                return token[:-2]
             return stem
     return token
 
@@ -60,9 +72,9 @@ def tokenize_text(text: str) -> list[str]:
             if len(tok) > 2:
                 result.append(tok)
             for part in tok.split("-"):
-                if part and (len(part) > 2 or part.isdigit()) and part not in STOPWORDS:
+                if part and (len(part) > 2 or part.isdigit() or part in SHORT_LAB_ACRONYMS) and part not in STOPWORDS:
                     result.append(stem_token(part))
-        elif (len(tok) > 2 or re.match(r"^[4-8]$", tok)) and tok not in STOPWORDS:
+        elif (len(tok) > 2 or tok in SHORT_LAB_ACRONYMS or re.match(r"^[1-9]$", tok)) and tok not in STOPWORDS:
             result.append(stem_token(tok))
     return result
 
@@ -72,6 +84,17 @@ def extract_referenced_clauses(text: str) -> list[str]:
     seen = set()
     for match in _CLAUSE_RE.finditer(text or ""):
         clause = (match.group(1) or match.group(2) or "").strip()
+        if clause and clause not in seen:
+            seen.add(clause)
+            clauses.append(clause)
+    return clauses
+
+
+def extract_internal_subclauses(text: str) -> list[str]:
+    clauses = []
+    seen = set()
+    for match in _SUBCLAUSE_LINE_RE.finditer(text or ""):
+        clause = match.group(1).strip()
         if clause and clause not in seen:
             seen.add(clause)
             clauses.append(clause)
@@ -141,6 +164,28 @@ def _split_long_section(body: str, max_chars: int, overlap_chars: int) -> list[s
     return chunks
 
 
+_EXPLICIT_HEADER_PREFIX_RE = re.compile(
+    r"^(?:#{1,4}\s+|(?:Section|Sec\.?|Clause)\s+)",
+    re.IGNORECASE,
+)
+
+
+def _is_section_heading(line: str, header_match) -> bool:
+    """Distinguishes true SOP section headings from numbered clause sentences."""
+    if not header_match:
+        return False
+    if _EXPLICIT_HEADER_PREFIX_RE.match(line):
+        return True
+    title = header_match.group(2).strip()
+    # Sentence clauses end with terminal punctuation or contain multiple sentences
+    if title.endswith((".", "?", "!")) or ". " in title:
+        return False
+    # Long procedural lead-in clauses ending with a colon ("check the following:")
+    if title.endswith(":") and (len(title) > 45 or "," in title):
+        return False
+    return True
+
+
 def chunk_sop_content(
     pages: list[tuple[int, str]],
     default_clause: str = "",
@@ -172,7 +217,7 @@ def chunk_sop_content(
         for raw_line in (page_text or "").splitlines():
             stripped = raw_line.strip()
             header_match = _SECTION_HEADER_RE.match(stripped)
-            if header_match:
+            if _is_section_heading(stripped, header_match):
                 flush()
                 current_num = header_match.group(1).strip()
                 current_title = header_match.group(2).strip().rstrip(":")
@@ -186,16 +231,19 @@ def chunk_sop_content(
     for page_num, sec_num, sec_title, body in sections:
         parts = _split_long_section(body, max_chars=max_chars, overlap_chars=overlap_chars)
         for part in parts:
-            referenced = extract_referenced_clauses(f"{sec_title} {part}")
-            primary_clause = default_clause or (referenced[0] if referenced else "")
-            if default_clause and default_clause not in referenced:
-                referenced = [default_clause, *referenced]
+            iso_referenced = extract_referenced_clauses(f"{sec_title} {part}")
+            sub_clauses = extract_internal_subclauses(part)
+            primary_clause = default_clause or (iso_referenced[0] if iso_referenced else "")
+            all_referenced = []
+            for cl in ([default_clause] if default_clause else []) + iso_referenced + sub_clauses:
+                if cl and cl not in all_referenced:
+                    all_referenced.append(cl)
             chunks.append({
                 "chunk_index": chunk_index,
                 "section_number": sec_num,
                 "section_title": sec_title,
                 "iso17025_clause": primary_clause,
-                "clauses_referenced": referenced,
+                "clauses_referenced": all_referenced,
                 "page_number": page_num,
                 "content": part,
                 "chunk_hash": _compute_chunk_hash(part),

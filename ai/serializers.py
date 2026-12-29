@@ -170,7 +170,7 @@ class SOPChatQuestionSerializer(serializers.Serializer):
         },
     )
     session_id = serializers.UUIDField(required=False, allow_null=True)
-    top_k = serializers.IntegerField(required=False, min_value=1, max_value=8, default=4)
+    top_k = serializers.IntegerField(required=False, min_value=1, max_value=8, default=5)
     include_obsolete = serializers.BooleanField(required=False, default=False)
 
 
