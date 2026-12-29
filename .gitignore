@@ -4,6 +4,7 @@ __pycache__/
 *.pyc
 .env
 media/ai_certificates/
+media/ai_sops/
 *.log
 envPhone/*
 docker-compose.yml
