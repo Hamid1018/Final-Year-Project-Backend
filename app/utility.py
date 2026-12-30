@@ -1289,6 +1289,18 @@ def execute_query(sql_query, params):
 
     return rows
 
+
+import hashlib
+
+
+def calculate_sha256(file_path: str) -> str:
+    """S2-52: Computes SHA-256 checksum for a stored file in chunks."""
+    sha256 = hashlib.sha256()
+    with open(file_path, 'rb') as f:
+        for chunk in iter(lambda: f.read(8192), b''):
+            sha256.update(chunk)
+    return sha256.hexdigest()
+
 # def generate_atr_number(entry):
 #     if not entry.atr_number:
 #         date_str = entry.created_at.strftime("%d-%m-%Y")

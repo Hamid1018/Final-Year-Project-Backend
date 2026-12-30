@@ -1,7 +1,11 @@
 from django.urls import include, path
 from rest_framework import routers
 from rest_framework.authtoken.views import obtain_auth_token
+from .views import FileUploadView
 # from rest_framework_nested.routers import NestedDefaultRouter
+
+
+
 
 from app import views
 
@@ -76,7 +80,8 @@ urlpatterns = [
     path("configs/bulk-update/", views.BulkConfigUpdateView.as_view(), name="bulk-config-update"),
     path("dynamic-report/", views.MultiDynamicReportView.as_view(), name="dynamic-report"),
     path("dynamic-report-schema/", views.MultiDynamicReportSchemaView.as_view(), name="dynamic-report-schema"),
-
+    # urlpatterns list ke andar:
+    
     path('generate-pdf/', views.HTMLToPDFView.as_view(), name='generate-pdf'),
 
     # path("create-template/", views.ReportTemplateCreateView.as_view(), name="create_template"),
@@ -112,4 +117,6 @@ urlpatterns = [
     path("component-result-documents/<int:document_id>/",views.ComponentResultDocumentDeleteView.as_view(),name="component-result-document-delete",),
     path("notifications/", views.NotificationListView.as_view(), name="notification-list",),
     path("notifications/<int:notification_id>/read/", views.MarkNotificationReadView.as_view(), name="mark-notification-read",),
+    path('ingestion/upload/', FileUploadView.as_view(), name='file-upload'),
 ]
+
