@@ -7585,5 +7585,55 @@ class MarkNotificationReadView(APIView):
             status=status.HTTP_200_OK
         )
 
+# =====
+from rest_framework import status
+from rest_framework.views import APIView
+from rest_framework.response import Response
+from rest_framework.parsers import MultiPartParser, FormParser
+from rest_framework.permissions import IsAuthenticated
+from django.core.exceptions import ValidationError
 
+from .models import UploadedFile
+from .file_utility import validate_extension, validate_file_size, validate_file_integrity
+
+
+class FileUploadView(APIView):
+    parser_classes = [MultiPartParser, FormParser]
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, *args, **kwargs):
+        uploaded_file = request.FILES.get('file')
+        if not uploaded_file:
+            return Response(
+                {"error": "No file provided. Attach file under key 'file'."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        try:
+            ext = validate_extension(uploaded_file.name)
+            validate_file_size(uploaded_file)
+            validate_file_integrity(uploaded_file, ext)
+        except ValidationError as exc:
+            return Response({"error": exc.messages[0]}, status=status.HTTP_400_BAD_REQUEST)
+
+        record = UploadedFile.objects.create(
+            original_filename=uploaded_file.name,
+            file_extension=ext,
+            file_size_bytes=uploaded_file.size,
+            stored_file=uploaded_file,
+            status=UploadedFile.Status.PENDING,
+            uploaded_by=request.user if request.user.is_authenticated else None,
+        )
+
+        return Response(
+            {
+                "file_id": str(record.id),
+                "original_filename": record.original_filename,
+                "format": record.file_extension,
+                "size_bytes": record.file_size_bytes,
+                "status": record.status,
+                "uploaded_at": record.uploaded_at,
+            },
+            status=status.HTTP_201_CREATED,
+        )
 

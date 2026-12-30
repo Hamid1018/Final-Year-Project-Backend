@@ -1422,6 +1422,68 @@ class NotificationRead(models.Model):
         ]
 
 
+    #  ========== 
+import os
+import uuid
+from django.conf import settings
+from django.utils import timezone
 
 
-    
+def secure_upload_path(instance, filename):
+    ext = os.path.splitext(filename)[1].lower()
+    date_path = timezone.now().strftime('%Y/%m/%d')
+    return f"uploads/incoming/{date_path}/{instance.id}{ext}"
+
+
+class UploadedFile(models.Model):
+    class Status(models.TextChoices):
+        PENDING = 'Pending', 'Pending'
+        PROCESSING = 'Processing', 'Processing'
+        PROCESSED = 'Processed', 'Processed'
+        FAILED = 'Failed', 'Failed'
+        DUPLICATE = 'Duplicate', 'Duplicate'
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    original_filename = models.CharField(max_length=255)
+    file_extension = models.CharField(max_length=10)
+    file_size_bytes = models.BigIntegerField()
+    stored_file = models.FileField(upload_to=secure_upload_path)
+    status = models.CharField(max_length=20, choices=Status.choices, default=Status.PENDING)
+    checksum_sha256 = models.CharField(max_length=64, blank=True, null=True, db_index=True)
+    uploaded_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True
+    )
+    uploaded_at = models.DateTimeField(auto_now_add=True)
+    processed_at = models.DateTimeField(null=True, blank=True)
+
+    def __str__(self):
+        return f"{self.original_filename} ({self.status})"
+
+# ------
+class NormalizedRecord(models.Model):
+    """Unified table structure for CSV, Excel, and JSON data."""
+    uploaded_file = models.ForeignKey(
+        UploadedFile, on_delete=models.CASCADE, related_name='normalized_records'
+    )
+    record_key = models.CharField(max_length=100, db_index=True)   # e.g., Sample ID / Batch No
+    record_name = models.CharField(max_length=255)                 # e.g., Sample / Product Name
+    measured_value = models.DecimalField(max_digits=14, decimal_places=4, null=True, blank=True)
+    record_date = models.DateField(null=True, blank=True)
+    raw_row = models.JSONField(default=dict)                       # Original row backup
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    def __str__(self):
+        return f"{self.record_key} - {self.record_name}"
+
+
+class SchemaErrorLog(models.Model):
+    """ Logs schema mismatches and invalid rows without losing traceability."""
+    uploaded_file = models.ForeignKey(
+        UploadedFile, on_delete=models.CASCADE, related_name='schema_errors'
+    )
+    row_number = models.IntegerField(null=True, blank=True)
+    reason = models.TextField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    def __str__(self):
+        return f"{self.uploaded_file.original_filename} Row {self.row_number}: {self.reason[:40]}"

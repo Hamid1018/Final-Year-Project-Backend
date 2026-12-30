@@ -53,9 +53,9 @@ AUTH_USER_MODEL = "app.User"
 # MIDDLEWARE
 # ======================
 MIDDLEWARE = [
-    "corsheaders.middleware.CorsMiddleware",  
+    "corsheaders.middleware.CorsMiddleware",
     "django.middleware.security.SecurityMiddleware",
-    'csp.middleware.CSPMiddleware', 
+    "csp.middleware.CSPMiddleware",
     "whitenoise.middleware.WhiteNoiseMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
@@ -123,6 +123,8 @@ CONTENT_SECURITY_POLICY = {
         "connect-src": (
             "'self'",
             "http://localhost:3000",
+            "http://localhost:5173",
+            "http://127.0.0.1:5173",
             "https://pilims.netlify.app",
         ),
 
@@ -182,14 +184,7 @@ DATABASES = {
     }
 }
 
-FRONTEND_BASE_URL = os.getenv("FRONTEND_BASE_URL", "" )
-
-# DATABASES = {
-#     "default": {
-#         "ENGINE": "django.db.backends.sqlite3",
-#         "NAME": BASE_DIR / "db.sqlite3", 
-#     }
-# }
+FRONTEND_BASE_URL = os.getenv("FRONTEND_BASE_URL", "")
 
 # ======================
 # REST FRAMEWORK
@@ -280,60 +275,14 @@ if not DEBUG:
 # ======================
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
-# settings.py
-
-# ORACLE_CONFIG = {
-#     "URL": "https://fa-exto-test-saasfaprod1.fa.ocs.oraclecloud.com/xmlpserver/services/PublicReportService",
-#     "USER": "LIMS.INTG",
-#     "PASSWORD": "LIMS@#32@10*&",
-#     "REPORT_PATH": "/Custom/Custom Report/Inventory/New Report/BADAEL_INV_BATCH_DETAILS/BADAEL_INV_BATCH_DETAILS_REP.xdo"
-# }
-
-
 ORACLE_FSCM_CONFIG = {
     "BASE_URL": "https://fa-exto-test-saasfaprod1.fa.ocs.oraclecloud.com",
     "USER": "LIMS.INTG",
     "PASSWORD": "LIMS@#32@10*&",
 }
 
-
 os.environ["SSL_CERT_FILE"] = certifi.where()
 
-
-import os
-# from celery.schedules import crontab
-
-BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-
-# CELERY_BROKER_URL = "redis://127.0.0.1:6379/0"
-# CELERY_RESULT_BACKEND = "redis://127.0.0.1:6379/0"
-
-# # CELERY_BROKER_URL = "filesystem://"
-# # CELERY_RESULT_BACKEND = "rpc://" 
-
-# CELERY_ACCEPT_CONTENT = ["json"]
-# CELERY_TASK_SERIALIZER = "json"
-
-# CELERY_BEAT_SCHEDULER = "django_celery_beat.schedulers:DatabaseScheduler"
-
-# CELERY_BROKER_TRANSPORT_OPTIONS = {
-#     "data_folder_in": os.path.join(BASE_DIR, "blend_report_in"),
-#     "data_folder_out": os.path.join(BASE_DIR, "blend_report_out"),
-#     "data_folder_processed": os.path.join(BASE_DIR, "cblend_report_processed"),
-# }
-
-# CELERY_BEAT_SCHEDULE = {
-#     "blend-report-daily-2am": {
-#         "task": "app.tasks.process_blend_reports",
-#         "schedule": crontab(hour=17, minute=59),
-#     },
-# }
-
-# DATABASES = {
-#     "default": {
-#         "ENGINE": "django.db.backends.sqlite3",
-#         "NAME": BASE_DIR / "db.sqlite3",
-#     },
-# }
-
-
+# GF-2: Generic File Processing Scheduler Config
+FILE_PROCESSING_INTERVAL_SECONDS = 60  # Har 60 seconds baad Pending files check hongi
+FILE_PROCESSING_BATCH_SIZE = 10        # Ek run mein max 10 files pick hongi
